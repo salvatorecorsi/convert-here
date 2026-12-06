@@ -922,7 +922,7 @@ impl MediaEditor {
                     ui.add_space(16.0);ui.label(theme::heading(tr("Profilo riutilizzabile","Reusable profile"),theme::BODY));
                     ui.add(egui::TextEdit::singleline(&mut self.profile_name).hint_text(tr("Nome profilo","Profile name")).char_limit(40));
                     ui.checkbox(&mut self.profile_menu,tr("Mostra in Converti in","Show in Convert to"));
-                    profile=ui.add_enabled(ready && !self.profile_name.trim().is_empty(),egui::Button::new(if self.profile_id.is_some(){tr("Aggiorna profilo","Update profile")}else{tr("Salva profilo","Save profile")})).clicked();
+                    profile=ui.add_enabled(ready && !self.profile_name.trim().is_empty(),theme::primary_save(ui.ctx(), if self.profile_id.is_some(){tr("Aggiorna profilo","Update profile")}else{tr("Salva profilo","Save profile")})).clicked();
                 });
             });
         });

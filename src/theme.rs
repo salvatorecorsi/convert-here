@@ -200,6 +200,7 @@ pub enum FluentIcon {
     Delete,
     Cancel,
     Check,
+    Save,
     ChevronUp,
     ChevronDown,
     Back,
@@ -233,6 +234,7 @@ impl FluentIcon {
             Self::Delete => '\u{E74D}',
             Self::Cancel => '\u{E711}',
             Self::Check => '\u{E73E}',
+            Self::Save => '\u{E74E}',
             Self::ChevronUp => '\u{E70E}',
             Self::ChevronDown => '\u{E70D}',
             Self::Back => '\u{E72B}',
@@ -372,6 +374,13 @@ pub fn button_text(icon: FluentIcon, label: &str, color: Color32) -> egui::Widge
         },
     );
     job.into()
+}
+
+pub fn primary_save(ctx: &egui::Context, label: &str) -> egui::Button<'static> {
+    let colors = palette(ctx);
+    egui::Button::new(button_text(FluentIcon::Save, label, colors.accent_text))
+        .fill(colors.accent)
+        .min_size(egui::vec2(0.0, 32.0))
 }
 
 pub fn card(ctx: &egui::Context) -> egui::Frame {

@@ -338,7 +338,7 @@ pub fn common_formats<'a>(inputs: impl IntoIterator<Item = &'a Path>) -> Vec<Out
     formats
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ConversionSettings {
     pub format: OutputFormat,
@@ -453,7 +453,7 @@ impl Default for SpeechSettings {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioSettings {
     pub bitrate_kbps: u32,
@@ -479,7 +479,7 @@ pub enum VideoCodec {
     H265,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VideoSettings {
     pub codec: VideoCodec,
@@ -502,7 +502,7 @@ impl Default for VideoSettings {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ImageSettings {
     pub quality: u8,
@@ -523,7 +523,7 @@ impl Default for ImageSettings {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PdfSettings {
     pub dpi: u32,
@@ -555,13 +555,13 @@ pub enum CsvDelimiter {
     Pipe,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct CsvSettings {
     pub delimiter: CsvDelimiter,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OcrSettings {
     pub enabled: bool,

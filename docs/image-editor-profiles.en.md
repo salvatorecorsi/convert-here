@@ -40,6 +40,10 @@ This is a plain-text layout tool. Word and other Office documents keep the exist
 
 ## Save and reuse profiles
 
+In **Options → Profile**, choose a compatible profile. Its name stays visible when you change settings. **Modified** means the current values differ from the saved profile. Choose **Restore profile** to reset all controls to their saved values, or **Keep settings without a profile** to unlink the current settings.
+
+**Save profile…** creates a new profile from your current options. If the new profile matches your files and enabled formats, saving it takes you back to the file list with the new profile selected. To update an existing profile, use **Profiles → Edit**. The default profile for new files is a separate choice.
+
 The **Profiles** tab contains the manager: **New**, edit, duplicate, rename, delete, default selection and **Show in Convert to**. Save up to **32 profiles**, with **8 visible in the menu**. Choose an output family and format, configure its options, then use **Save profile**. **Image and page editor…** opens visual tools when the profile's inputs permit them. You can also save a recipe from the editor.
 
 Profiles store parameters, a name, menu visibility and an optional destination folder. User-defined names are not translated when the interface language changes. Profiles do not contain the sample image, typed text or previews. Image-edit recipes apply to images; plain-text page profiles apply to the compatible inputs defined by their settings.

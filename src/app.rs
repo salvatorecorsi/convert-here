@@ -171,6 +171,10 @@ struct SavedState {
     enabled_output_formats: OutputPreferences,
     conversion_profiles: ConversionProfiles,
     default_profile_id: Option<String>,
+    // The recipe used as the basis for the current options is independent
+    // from the default applied to a new Explorer selection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selected_profile_id: Option<String>,
     preset: usize,
 }
 
@@ -291,6 +295,7 @@ impl Default for SavedState {
             enabled_output_formats: OutputPreferences::default(),
             conversion_profiles: ConversionProfiles::default(),
             default_profile_id: None,
+            selected_profile_id: None,
             preset: 1,
         }
     }
@@ -378,6 +383,40 @@ pub struct ConverterApp {
     quick_queue: QuickQueueView,
 }
 
+impl SavedState {
+    fn selected_profile(&self) -> Option<&ConversionProfile> {
+        self.conversion_profiles
+            .get(self.selected_profile_id.as_deref()?)
+    }
+
+    fn select_profile(&mut self, profile: &ConversionProfile) {
+        self.selected_profile_id = Some(profile.id.clone());
+        self.settings = profile.settings.clone();
+        self.preset = quality_preset(&self.settings).unwrap_or(3);
+    }
+
+    fn compatible(&self, profile: &ConversionProfile, items: &[QueueItem]) -> bool {
+        self.enabled_output_formats
+            .contains(profile.settings.format)
+            && (items.is_empty()
+                || profile
+                    .validate_for_inputs(items.iter().map(|i| i.path.as_path()))
+                    .is_ok())
+    }
+
+    fn reconcile_profile(&mut self, items: &[QueueItem]) -> bool {
+        if self.selected_profile_id.is_some()
+            && !self
+                .selected_profile()
+                .is_some_and(|p| self.compatible(p, items))
+        {
+            self.selected_profile_id = None;
+            return true;
+        }
+        false
+    }
+}
+
 impl ConverterApp {
     fn new(files: Vec<PathBuf>, target: Option<OutputFormat>) -> Self {
         let mut saved = load_saved();
@@ -394,9 +433,10 @@ impl ConverterApp {
                 .validate_for_inputs(files.iter().map(PathBuf::as_path))
                 .is_ok()
         {
-            saved.settings = profile.settings.clone();
+            saved.select_profile(&profile.clone());
         }
         if let Some(format) = target {
+            saved.selected_profile_id = None;
             select_format_defaults(&mut saved.settings, format);
         }
         let tools = ToolPaths::configured(&saved.overrides);
@@ -528,6 +568,7 @@ impl ConverterApp {
         let previous = self.saved.clone();
         let previous_dirty = self.settings_dirty;
         let mut saved_id = None;
+        let mut return_to_options = false;
         let mut open_editor = false;
         let result = (|| -> anyhow::Result<String> {
             match action {
@@ -556,6 +597,13 @@ impl ConverterApp {
                             input_extensions,
                         )?
                     };
+                    if self.profile_manager.is_from_options() && !open_image_editor {
+                        let profile = self.saved.conversion_profiles.resolve(&id, None)?;
+                        if self.saved.compatible(profile, &self.items) {
+                            self.saved.select_profile(&profile.clone());
+                            return_to_options = true;
+                        }
+                    }
                     saved_id = Some(id);
                     open_editor = open_image_editor;
                     Ok(tr("Profilo salvato.", "Profile saved.").into())
@@ -575,10 +623,10 @@ impl ConverterApp {
                 }
                 ProfileManagerAction::MakeDefault(id) => {
                     let profile = self.saved.conversion_profiles.resolve(&id, None)?;
-                    self.saved.settings = profile.settings.clone();
+                    if self.saved.compatible(profile, &self.items) {
+                        self.saved.select_profile(&profile.clone());
+                    }
                     self.saved.default_profile_id = Some(id);
-                    self.saved.preset = 3;
-                    self.sync_output_choice();
                     Ok(tr("Predefinito aggiornato.", "Default updated.").into())
                 }
                 ProfileManagerAction::ClearDefault => {
@@ -601,6 +649,7 @@ impl ConverterApp {
         })();
         match result {
             Ok(message) => {
+                self.saved.reconcile_profile(&self.items);
                 self.settings_dirty = true;
                 self.persist_with_force(true);
                 if self.settings_dirty {
@@ -616,7 +665,10 @@ impl ConverterApp {
                 }
                 if let Some(id) = saved_id {
                     self.profile_manager.saved(id.clone());
-                    if open_editor {
+                    if return_to_options {
+                        self.profile_manager.clear_editor();
+                        self.view = MainView::Files;
+                    } else if open_editor {
                         self.open_profile_editor(&id);
                     }
                 }
@@ -677,20 +729,8 @@ impl ConverterApp {
             self.notice=Some(tr("Il formato di questo profilo è disattivato. Riabilitalo in Formati di uscita prima di modificarne le opzioni.", "This profile's output format is disabled. Enable it in Output formats before editing its options.").into());
             return;
         }
-        let profile = profile.or_else(|| {
-            let input = input.as_ref()?;
-            self.saved
-                .default_profile_id
-                .as_deref()
-                .and_then(|id| self.saved.conversion_profiles.get(id))
-                .filter(|profile| {
-                    self.saved
-                        .enabled_output_formats
-                        .contains(profile.settings.format)
-                })
-                .filter(|profile| profile.validate_for_inputs([input.as_path()]).is_ok())
-                .cloned()
-        });
+        // The default was resolved at startup. Opening a file must respect
+        // the selected recipe and any subsequent manual changes.
         let text = input.as_ref().is_some_and(|path| {
             path.extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("txt"))
@@ -749,8 +789,7 @@ impl ConverterApp {
             );
             return;
         }
-        self.saved.settings = profile.settings.clone();
-        self.saved.preset = 3;
+        self.saved.select_profile(profile);
         self.settings_dirty = true;
         self.persist_with_force(true);
     }
@@ -763,8 +802,9 @@ impl ConverterApp {
             }
             EditorAction::SetDefaults(settings) => {
                 self.saved.settings = settings;
-                self.saved.preset = 3;
+                self.saved.preset = quality_preset(&self.saved.settings).unwrap_or(3);
                 self.saved.default_profile_id = None;
+                self.saved.selected_profile_id = None;
                 self.settings_dirty = true;
                 self.persist_with_force(true);
                 let error = self.settings_dirty;
@@ -849,6 +889,7 @@ impl ConverterApp {
                 };
                 match result {
                     Ok(id) => {
+                        self.saved.reconcile_profile(&self.items);
                         self.settings_dirty = true;
                         self.persist_with_force(true);
                         let error = self.settings_dirty;
@@ -930,6 +971,11 @@ impl ConverterApp {
                 "Ignored items: {rejected} (folders or unsupported formats)."
             ));
         }
+        self.sync_inputs();
+    }
+
+    fn sync_inputs(&mut self) {
+        self.settings_dirty |= self.saved.reconcile_profile(&self.items);
         let common = self.common_formats();
         if !common.is_empty() && !common.contains(&self.saved.settings.format) {
             select_format_defaults(&mut self.saved.settings, common[0]);
@@ -941,6 +987,7 @@ impl ConverterApp {
                 .iter()
                 .any(|item| MediaKind::from_path(&item.path) != MediaKind::Pdf))
             || (self.saved.settings.pdf.action == PdfAction::Merge
+                && !self.items.is_empty()
                 && (self.items.len() < 2 || !common.contains(&OutputFormat::Pdf)))
         {
             self.saved.settings.pdf.action = PdfAction::Compress;
@@ -1089,6 +1136,7 @@ impl ConverterApp {
         settings_ui::formats(ui, &mut self.saved.enabled_output_formats);
         if self.saved.enabled_output_formats != before {
             self.sync_output_choice();
+            self.saved.reconcile_profile(&self.items);
             self.settings_dirty = true;
             self.persist_with_force(true);
         }
@@ -1489,14 +1537,7 @@ impl ConverterApp {
 
     fn apply_preset(&mut self, preset: usize) {
         self.saved.preset = preset;
-        let (bitrate, crf, quality) = match preset {
-            0 => (128, 28, 75),
-            2 => (320, 18, 95),
-            _ => (192, 23, 90),
-        };
-        self.saved.settings.audio.bitrate_kbps = bitrate;
-        self.saved.settings.video.crf = crf;
-        self.saved.settings.image.quality = quality;
+        set_quality(&mut self.saved.settings, preset);
         self.settings_dirty = true;
     }
 
@@ -1506,181 +1547,223 @@ impl ConverterApp {
         });
     }
 
-    fn settings_panel(&mut self, ui: &mut egui::Ui) {
-        let colors = theme::palette(ui.ctx());
-        ui.label(theme::heading(tr("Opzioni", "Options"), theme::SUBTITLE));
-        ui.add_space(8.0);
-        let profiles: Vec<_> = self
-            .saved
-            .conversion_profiles
-            .iter()
-            .filter(|profile| {
-                self.saved
-                    .enabled_output_formats
-                    .contains(profile.settings.format)
-                    && (self.items.is_empty()
-                        || profile
-                            .validate_for_inputs(self.items.iter().map(|item| item.path.as_path()))
-                            .is_ok())
-            })
-            .cloned()
-            .collect();
-        let mut selected_profile = None;
-        if !profiles.is_empty() {
+    fn profile_controls(&mut self, ui: &mut egui::Ui) {
+        let active = self.saved.selected_profile();
+        let modified = active.is_some_and(|p| p.settings != self.saved.settings);
+        let mut picked = None;
+        let mut detach = false;
+        section_title(ui, tr("Profilo", "Profile"), |ui| {
+            if modified {
+                if ui
+                    .link(tr("Ripristina profilo", "Restore profile"))
+                    .clicked()
+                {
+                    picked = active.cloned();
+                }
+                ui.weak(tr("Modificato", "Modified"));
+            }
+        });
+        let empty = self.saved.conversion_profiles.is_empty();
+        let label = active.map_or_else(
+            || {
+                if empty {
+                    tr("Nessun profilo salvato", "No saved profiles")
+                } else {
+                    tr("Scegli un profilo…", "Choose a profile…")
+                }
+            },
+            |p| p.name.as_str(),
+        );
+        ui.add_enabled_ui(!empty, |ui| {
             egui::ComboBox::from_id_salt("conversion_profile_choice")
-                .selected_text(tr("Applica un profilo…", "Apply a profile…"))
+                .width(ui.available_width())
+                .truncate()
+                .selected_text(label)
                 .show_ui(ui, |ui| {
-                    for profile in profiles {
-                        if ui.selectable_label(false, &profile.name).clicked() {
-                            selected_profile = Some(profile);
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                    if active.is_some() {
+                        detach = ui
+                            .selectable_label(
+                                false,
+                                tr(
+                                    "Mantieni le opzioni senza profilo",
+                                    "Keep settings without a profile",
+                                ),
+                            )
+                            .clicked();
+                        ui.separator();
+                    }
+                    let mut any = false;
+                    for profile in self
+                        .saved
+                        .conversion_profiles
+                        .iter()
+                        .filter(|p| self.saved.compatible(p, &self.items))
+                    {
+                        any = true;
+                        let chosen = active.is_some_and(|p| p.id == profile.id);
+                        let text =
+                            format!("{}  ·  {}", profile.name, profile.settings.format.label());
+                        if ui.selectable_label(chosen, text).clicked() {
+                            picked = Some(profile.clone());
                         }
                     }
-                });
-        }
-        if let Some(profile) = selected_profile {
+                    if !any {
+                        ui.weak(tr(
+                            "Nessun profilo compatibile con i file e i formati attivi.",
+                            "No profiles match these files and enabled formats.",
+                        ));
+                    }
+                })
+                .response
+                .on_hover_text(label);
+        });
+        if detach {
+            self.saved.selected_profile_id = None;
+            self.settings_dirty = true;
+        } else if let Some(profile) = picked {
             self.apply_profile(&profile);
         }
+        let save = theme::primary_save(ui.ctx(), tr("Salva profilo…", "Save profile…"));
         if ui
-            .small_button(tr("Salva profilo…", "Save profile…"))
+            .add_sized([ui.available_width(), 32.], save)
+            .on_hover_text(tr(
+                "Crea un nuovo profilo con le opzioni correnti.",
+                "Create a new profile from the current options.",
+            ))
             .clicked()
         {
             self.profile_manager
                 .new_profile(self.saved.settings.clone());
             self.view = MainView::Profiles;
         }
-        if let Some(path) = self
+    }
+
+    fn settings_panel(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::palette(ui.ctx());
+        ui.spacing_mut().item_spacing.y = if compact_options(ui.ctx()) { 7. } else { 10. };
+        ui.horizontal(|ui| {
+            ui.label(theme::heading(tr("Opzioni", "Options"), theme::SUBTITLE));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.editor_shortcut(ui)
+            });
+        });
+        options_frame(ui, |ui| self.profile_controls(ui));
+        let formats: Vec<_> = if self.items.is_empty() {
+            self.saved
+                .enabled_output_formats
+                .filter(OutputFormat::ALL)
+                .collect()
+        } else {
+            self.common_formats()
+        };
+        let before = self.saved.settings.format;
+        setting_card(ui, tr("Formato", "Format"), |ui| {
+            ui.add_enabled_ui(!formats.is_empty(), |ui| {
+                let mut output = self.saved.settings.format;
+                egui::ComboBox::from_id_salt("target_format")
+                    .width(ui.available_width())
+                    .truncate()
+                    .selected_text(if formats.is_empty() {
+                        tr("Nessuna uscita disponibile", "No available output")
+                    } else {
+                        self.format_label(output)
+                    })
+                    .show_ui(ui, |ui| {
+                        for format in formats {
+                            ui.selectable_value(&mut output, format, self.format_label(format));
+                        }
+                    });
+                if output != before {
+                    select_format_defaults(&mut self.saved.settings, output);
+                    self.settings_dirty = true;
+                }
+            });
+            if ui
+                .link(tr("Gestisci formati di uscita…", "Manage output formats…"))
+                .clicked()
+            {
+                self.view = MainView::Settings;
+            }
+        });
+        let format = self.saved.settings.format;
+        let has_images = self
             .items
             .iter()
-            .find(|item| editable(&item.path))
-            .map(|item| item.path.clone())
-            && ui
-                .button(match MediaKind::from_path(&path) {
-                    MediaKind::Pdf => tr("Modifica PDF…", "Edit PDF…"),
-                    MediaKind::Image => tr("Modifica immagine…", "Edit image…"),
-                    MediaKind::Audio | MediaKind::Video => tr("Taglia / guadagno…", "Trim / gain…"),
-                    _ => tr("Impagina testo…", "Lay out text…"),
-                })
-                .clicked()
-        {
-            if self
-                .items
-                .iter()
-                .all(|i| MediaKind::from_path(&i.path) == MediaKind::Pdf)
-            {
-                self.open_pdf_editor(self.items.iter().map(|i| i.path.clone()).collect());
-            } else {
-                self.open_editor(Some(path), None);
-            }
-        }
-        ui.add_space(8.0);
-        let formats = self.common_formats();
-        let before = self.saved.settings.format;
-        setting_card(
-            ui,
-            tr("Formato", "Format"),
-            tr("Scegli il file da creare", "Choose the file to create"),
-            |ui| {
-                ui.add_enabled_ui(!formats.is_empty(), |ui| {
-                    egui::ComboBox::from_id_salt("target_format")
-                        .width(142.0)
-                        .selected_text(if self.items.is_empty() {
-                            tr("Aggiungi un file", "Add a file")
-                        } else if formats.is_empty() {
-                            tr("Nessuna uscita attiva", "No output formats enabled")
-                        } else {
-                            self.saved.settings.format.label()
-                        })
-                        .show_ui(ui, |ui| {
-                            for format in formats {
-                                let label = if format == OutputFormat::Txt
-                                    && self.items.iter().all(|item| {
-                                        matches!(
-                                            MediaKind::from_path(&item.path),
-                                            MediaKind::Audio | MediaKind::Video
-                                        )
-                                    }) {
-                                    tr("TXT · Trascrizione", "TXT · Transcription")
-                                } else if format == OutputFormat::Txt
-                                    && self.items.iter().any(|item| {
-                                        MediaKind::from_path(&item.path) == MediaKind::Image
-                                    })
-                                {
-                                    tr("TXT · OCR locale", "TXT · Local OCR")
-                                } else if format == OutputFormat::Pdf
-                                    && self.items.iter().all(|item| {
-                                        MediaKind::from_path(&item.path) == MediaKind::Pdf
-                                    })
-                                {
-                                    tr("PDF · operazioni", "PDF · operations")
-                                } else {
-                                    format.label()
-                                };
-                                ui.selectable_value(&mut self.saved.settings.format, format, label);
-                            }
-                        });
-                });
-            },
-        );
-        if ui
-            .link(tr("Scegli i formati di uscita…", "Choose output formats…"))
-            .clicked()
-        {
-            self.view = MainView::Settings;
-        }
-        if before != self.saved.settings.format {
-            self.saved.settings.media_options.clear();
-            self.saved
-                .settings
-                .select_output_format(self.saved.settings.format);
-            self.settings_dirty = true;
-            if self
-                .saved
-                .settings
-                .format
-                .audio_sample_rates()
-                .is_some_and(|rates| !rates.contains(&self.saved.settings.audio.sample_rate))
-            {
-                self.saved.settings.audio.sample_rate = 0;
-            }
-        }
-        ui.add_space(6.0);
-        let quality = quality_applicable(self.saved.settings.format)
-            && !(self.saved.settings.format == OutputFormat::Pdf
-                && !self.items.is_empty()
+            .any(|i| MediaKind::from_path(&i.path) == MediaKind::Image);
+        let show_quality = quality_applicable(format)
+            && (format != OutputFormat::Pdf || has_images)
+            && !(format.kind() == MediaKind::Image
                 && self
                     .items
                     .iter()
-                    .all(|item| MediaKind::from_path(&item.path) == MediaKind::Pdf));
-        if quality {
-            let detail = match self.saved.preset {
-                0 => tr("File più piccoli", "Smaller files"),
-                2 => tr("Più dettaglio", "More detail"),
-                3 => tr("Valori personalizzati", "Custom values"),
-                _ => tr(
-                    "Qualità e dimensioni bilanciate",
-                    "Balanced quality and size",
-                ),
-            };
-            setting_card(ui, tr("Qualità", "Quality"), detail, |ui| {
-                ui.vertical(|ui| {
-                    for (index, title) in [
-                        (0, tr("Leggero", "Compact")),
-                        (1, tr("Bilanciato", "Balanced")),
-                        (2, tr("Alta qualità", "High quality")),
-                    ] {
-                        if ui.radio(self.saved.preset == index, title).clicked() {
-                            self.apply_preset(index);
+                    .any(|i| MediaKind::from_path(&i.path) == MediaKind::Pdf));
+        if show_quality {
+            options_frame(ui, |ui| {
+                let current = quality_preset(&self.saved.settings);
+                section_title(ui, tr("Qualità", "Quality"), |ui| {
+                    if current.is_none() {
+                        let settings = &self.saved.settings;
+                        let value = match settings.format.kind() {
+                            MediaKind::Audio => format!("{} kbps", settings.audio.bitrate_kbps),
+                            MediaKind::Video => format!(
+                                "{} · {} kbps",
+                                settings.video.crf, settings.audio.bitrate_kbps
+                            ),
+                            _ => format!("{}%", settings.image.quality),
+                        };
+                        ui.weak(trf!("Personalizzata · {value}", "Custom · {value}"));
+                    }
+                });
+                let choices = [
+                    (
+                        tr("Leggero", "Compact"),
+                        tr("File più piccoli", "Smaller files"),
+                    ),
+                    (
+                        tr("Bilanciato", "Balanced"),
+                        tr(
+                            "Qualità e dimensioni bilanciate",
+                            "Balanced quality and size",
+                        ),
+                    ),
+                    (
+                        tr("Alta qualità", "High quality"),
+                        tr("Più dettaglio", "More detail"),
+                    ),
+                ];
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.;
+                    ui.spacing_mut().button_padding.x = 4.;
+                    let width = (ui.available_width() - 10.) / 3.;
+                    for (i, (title, detail)) in choices.into_iter().enumerate() {
+                        let selected = Some(i) == current;
+                        let mut button = egui::Button::new(
+                            theme::heading(title, theme::BODY).color(if selected {
+                                colors.accent
+                            } else {
+                                colors.text
+                            }),
+                        )
+                        .selected(selected);
+                        if selected {
+                            button = button
+                                .fill(colors.accent.gamma_multiply(0.10))
+                                .stroke(egui::Stroke::new(1.0_f32, colors.accent));
+                        }
+                        if ui
+                            .add_sized([width, 32.], button)
+                            .on_hover_text(detail)
+                            .clicked()
+                        {
+                            self.apply_preset(i);
                         }
                     }
                 });
             });
-            ui.add_space(6.0);
         }
-        theme::show_card(ui, |ui| {
-            ui.label(theme::heading(
-                tr("Destinazione", "Destination"),
-                theme::BODY,
-            ));
+        setting_card(ui, tr("Destinazione", "Destination"), |ui| {
+            ui.spacing_mut().interact_size.y = if compact_options(ui.ctx()) { 21. } else { 24. };
             let mut beside = self.saved.settings.output_dir.is_none();
             if ui
                 .radio_value(
@@ -1728,22 +1811,42 @@ impl ConverterApp {
                 }
             }
         });
-        ui.add_space(6.0);
-        theme::show_card(ui, |ui| {
-            egui::CollapsingHeader::new(theme::heading(
-                tr("Impostazioni personalizzate", "Custom settings"),
-                theme::BODY,
-            ))
-            .id_salt("advanced_conversion_settings")
-            .default_open(self.advanced)
-            .show(ui, |ui| {
-                let before = serde_json::to_vec(&self.saved.settings).unwrap_or_default();
+        options_frame(ui, |ui| {
+            let icon = if self.advanced {
+                FluentIcon::ChevronUp
+            } else {
+                FluentIcon::ChevronDown
+            };
+            let heading = ui
+                .add_sized(
+                    [
+                        ui.available_width(),
+                        if compact_options(ui.ctx()) { 24. } else { 32. },
+                    ],
+                    egui::Button::new(theme::heading(
+                        tr("Impostazioni personalizzate", "Custom settings"),
+                        theme::BODY,
+                    ))
+                    .right_text(theme::icon(icon, 14.).color(colors.secondary))
+                    .frame(false),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if heading.clicked() {
+                self.advanced = !self.advanced;
+                if self.advanced {
+                    heading.scroll_to_me(Some(egui::Align::TOP));
+                }
+            }
+            if self.advanced {
+                let before = self.saved.settings.clone();
+                ui.spacing_mut().combo_width = ui.available_width();
+                ui.spacing_mut().slider_width = (ui.available_width() - 110.).max(100.);
                 self.advanced_settings(ui);
-                if serde_json::to_vec(&self.saved.settings).unwrap_or_default() != before {
-                    self.saved.preset = 3;
+                if self.saved.settings != before {
+                    self.saved.preset = quality_preset(&self.saved.settings).unwrap_or(3);
                     self.settings_dirty = true;
                 }
-            });
+            }
         });
         if self.items.iter().any(|item| {
             item.path.extension().is_some_and(|ext| {
@@ -1771,6 +1874,59 @@ impl ConverterApp {
             {
                 self.view = MainView::Settings;
             }
+        }
+    }
+
+    fn editor_shortcut(&mut self, ui: &mut egui::Ui) {
+        if let Some(path) = self
+            .items
+            .iter()
+            .find(|item| editable(&item.path))
+            .map(|item| item.path.clone())
+            && ui
+                .button(match MediaKind::from_path(&path) {
+                    MediaKind::Pdf => tr("Modifica PDF…", "Edit PDF…"),
+                    MediaKind::Image => tr("Modifica immagine…", "Edit image…"),
+                    MediaKind::Audio | MediaKind::Video => tr("Taglia / guadagno…", "Trim / gain…"),
+                    _ => tr("Impagina testo…", "Lay out text…"),
+                })
+                .clicked()
+        {
+            if self
+                .items
+                .iter()
+                .all(|i| MediaKind::from_path(&i.path) == MediaKind::Pdf)
+            {
+                self.open_pdf_editor(self.items.iter().map(|i| i.path.clone()).collect());
+            } else {
+                self.open_editor(Some(path), None);
+            }
+        }
+    }
+
+    fn format_label(&self, format: OutputFormat) -> &'static str {
+        if self.items.is_empty() {
+            return format.label();
+        }
+        let mut kinds = self
+            .items
+            .iter()
+            .map(|item| MediaKind::from_path(&item.path));
+        match format {
+            OutputFormat::Txt
+                if kinds
+                    .clone()
+                    .all(|k| matches!(k, MediaKind::Audio | MediaKind::Video)) =>
+            {
+                tr("TXT · Trascrizione", "TXT · Transcription")
+            }
+            OutputFormat::Txt if kinds.any(|k| k == MediaKind::Image) => {
+                tr("TXT · OCR locale", "TXT · Local OCR")
+            }
+            OutputFormat::Pdf if kinds.all(|k| k == MediaKind::Pdf) => {
+                tr("PDF · operazioni", "PDF · operations")
+            }
+            _ => format.label(),
         }
     }
 
@@ -2377,7 +2533,7 @@ impl ConverterApp {
                             file_icon(ui, icons, &item.path);
                             let name_width = (ui.available_width()
                                 - if merging { 150.0 } else { 105.0 }
-                                - if editable(&item.path) { 80.0 } else { 0.0 })
+                                - if editable(&item.path) { 104.0 } else { 0.0 })
                             .max(80.0);
                             ui.allocate_ui_with_layout(
                                 egui::vec2(name_width, 42.0),
@@ -2409,7 +2565,7 @@ impl ConverterApp {
                                 && ui
                                     .add_enabled(
                                         !self.running,
-                                        egui::Button::new(tr("Modifica…", "Edit…")).small(),
+                                        egui::Button::new(tr("Modifica…", "Edit…")),
                                     )
                                     .clicked()
                             {
@@ -2569,10 +2725,7 @@ impl ConverterApp {
             } else {
                 self.items.remove(index);
             }
-            if self.items.len() < 2 && self.saved.settings.pdf.action == PdfAction::Merge {
-                self.saved.settings.pdf.action = PdfAction::Compress;
-                self.settings_dirty = true;
-            }
+            self.sync_inputs();
         } else if let Some((from, to)) = reorder {
             self.items.swap(from, to);
         }
@@ -3039,11 +3192,9 @@ impl eframe::App for ConverterApp {
                 egui::SidePanel::right("settings")
                     .exact_width(370.0)
                     .resizable(false)
-                    .frame(
-                        egui::Frame::new()
-                            .fill(colors.canvas)
-                            .inner_margin(egui::Margin::symmetric(16, 20)),
-                    )
+                    .frame(egui::Frame::new().fill(colors.canvas).inner_margin(
+                        egui::Margin::symmetric(16, if compact_options(ctx) { 10 } else { 20 }),
+                    ))
                     .show(ctx, |ui| {
                         egui::ScrollArea::vertical()
                             .id_salt("settings_scroll")
@@ -3173,6 +3324,12 @@ fn select_format_defaults(settings: &mut ConversionSettings, format: OutputForma
         settings.media_options.clear();
     }
     settings.select_output_format(format);
+    if format
+        .audio_sample_rates()
+        .is_some_and(|rates| !rates.contains(&settings.audio.sample_rate))
+    {
+        settings.audio.sample_rate = 0;
+    }
 }
 
 fn session_job(item: &QueueItem, index: usize, format: OutputFormat) -> QueueJob {
@@ -3803,29 +3960,37 @@ fn info_bar(ui: &mut egui::Ui, message: &str, kind: InfoKind) {
     ui.add_space(6.0);
 }
 
-fn setting_card(
-    ui: &mut egui::Ui,
-    title: &str,
-    detail: &str,
-    controls: impl FnOnce(&mut egui::Ui),
-) {
-    theme::show_card(ui, |ui| {
-        ui.horizontal(|ui| {
-            let left = (ui.available_width() - 155.0).max(90.0);
-            ui.allocate_ui_with_layout(
-                egui::vec2(left, 40.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.label(theme::heading(title, theme::BODY))
-                        .on_hover_text(detail);
-                },
-            );
-            ui.allocate_ui_with_layout(
-                egui::vec2(145.0, 40.0),
-                egui::Layout::right_to_left(egui::Align::Center),
-                controls,
-            );
+fn compact_options(ctx: &egui::Context) -> bool {
+    ctx.content_rect().height() < 715.
+}
+
+fn options_frame(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
+    let compact = compact_options(ui.ctx());
+    theme::card(ui.ctx())
+        .inner_margin(egui::Margin::symmetric(14, if compact { 7 } else { 12 }))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = if compact { 4. } else { 6. };
+            contents(ui);
         });
+}
+
+// Keep a fixed title line so feedback never pushes the control being edited
+// away from the pointer, including while dragging an advanced slider.
+fn section_title(ui: &mut egui::Ui, title: &str, status: impl FnOnce(&mut egui::Ui)) {
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = ui.text_style_height(&egui::TextStyle::Body);
+        ui.horizontal(|ui| {
+            ui.label(theme::heading(title, theme::BODY));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), status);
+        });
+    });
+}
+
+fn setting_card(ui: &mut egui::Ui, title: &str, controls: impl FnOnce(&mut egui::Ui)) {
+    options_frame(ui, |ui| {
+        section_title(ui, title, |_| {});
+        controls(ui);
     });
 }
 
@@ -3927,6 +4092,34 @@ fn width_setting(ui: &mut egui::Ui, id: &str, width: &mut Option<u32>) {
     );
 }
 
+const PRESETS: [(u32, u8, u8); 3] = [(128, 28, 75), (192, 23, 90), (320, 18, 95)];
+
+fn set_quality(settings: &mut ConversionSettings, preset: usize) {
+    let (audio, video, image) = PRESETS[preset];
+    match settings.format.kind() {
+        MediaKind::Audio => settings.audio.bitrate_kbps = audio,
+        MediaKind::Video => {
+            settings.video.crf = video;
+            settings.audio.bitrate_kbps = audio;
+        }
+        MediaKind::Image | MediaKind::Pdf => settings.image.quality = image,
+        _ => {}
+    }
+}
+
+// The active output determines quality. Changing folders, trim or sample rate
+// does not make a standard bitrate or image quality custom.
+fn quality_preset(settings: &ConversionSettings) -> Option<usize> {
+    PRESETS
+        .iter()
+        .position(|&(audio, video, image)| match settings.format.kind() {
+            MediaKind::Audio => settings.audio.bitrate_kbps == audio,
+            MediaKind::Video => settings.video.crf == video && settings.audio.bitrate_kbps == audio,
+            MediaKind::Image | MediaKind::Pdf => settings.image.quality == image,
+            _ => false,
+        })
+}
+
 fn quality_applicable(format: OutputFormat) -> bool {
     matches!(
         format,
@@ -3975,6 +4168,98 @@ fn optional_seconds(ui: &mut egui::Ui, label: &str, value: &mut Option<f64>, def
 #[cfg(test)]
 mod queue_reader_tests {
     use super::*;
+
+    #[test]
+    fn profile_choice_survives_reload_edits_and_renames_independently_of_default() {
+        let mut saved = SavedState::default();
+        let profiles = &mut saved.conversion_profiles;
+        let first = profiles
+            .create("Podcast".into(), false, ConversionSettings::default())
+            .unwrap();
+        let id = profiles
+            .create("Originale".into(), false, ConversionSettings::default())
+            .unwrap();
+        saved.default_profile_id = Some(first.clone());
+        let profile = profiles.get(&id).unwrap().clone();
+        saved.select_profile(&profile);
+        saved.settings.audio.normalize = true;
+        let mut loaded: SavedState =
+            serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert_eq!(loaded.default_profile_id, Some(first));
+        assert_eq!(loaded.selected_profile().unwrap().id, id);
+        assert_ne!(loaded.settings, loaded.selected_profile().unwrap().settings);
+        loaded.select_profile(&profile);
+        assert_eq!(loaded.settings, profile.settings);
+        loaded
+            .conversion_profiles
+            .update(&id, "Rinominato".into(), false, profile.settings)
+            .unwrap();
+        assert_eq!(loaded.selected_profile().unwrap().name, "Rinominato");
+        loaded.conversion_profiles.remove(&id);
+        assert!(loaded.reconcile_profile(&[]));
+        assert!(loaded.selected_profile_id.is_none());
+    }
+
+    #[test]
+    fn incompatible_input_or_disabled_output_detaches_the_profile_without_erasing_edits() {
+        let mut saved = SavedState::default();
+        let id = saved
+            .conversion_profiles
+            .create_with_inputs(
+                "Solo WAV".into(),
+                false,
+                ConversionSettings::default(),
+                vec!["wav".into()],
+            )
+            .unwrap();
+        let profile = saved.conversion_profiles.get(&id).unwrap().clone();
+        saved.select_profile(&profile);
+        let dir = tempfile::tempdir().unwrap();
+        let item = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, []).unwrap();
+            QueueItem {
+                path,
+                size: 0,
+                state: JobState::Waiting,
+            }
+        };
+        assert!(!saved.reconcile_profile(&[item("uno.wav")]));
+        saved.settings.audio.normalize = true;
+        assert!(saved.reconcile_profile(&[item("uno.wav"), item("due.flac")]));
+        assert!(saved.selected_profile().is_none());
+        assert!(saved.settings.audio.normalize);
+        saved.select_profile(&profile);
+        saved
+            .enabled_output_formats
+            .set_enabled(OutputFormat::Mp3, false);
+        assert!(saved.reconcile_profile(&[]));
+        assert!(saved.selected_profile().is_none());
+    }
+
+    #[test]
+    fn quality_uses_the_current_output_and_leaves_unrelated_settings_alone() {
+        let mut settings = ConversionSettings::default();
+        settings.image.quality = 83;
+        settings.video.crf = 24;
+        settings.audio.sample_rate = 44100;
+        assert_eq!(quality_preset(&settings), Some(1));
+        set_quality(&mut settings, 2);
+        assert_eq!(settings.audio.bitrate_kbps, 320);
+        assert_eq!(settings.audio.sample_rate, 44100);
+        assert_eq!(settings.image.quality, 83);
+        assert_eq!(settings.video.crf, 24);
+        settings.format = OutputFormat::Jpg;
+        assert_eq!(quality_preset(&settings), None);
+        set_quality(&mut settings, 0);
+        assert_eq!(quality_preset(&settings), Some(0));
+        assert_eq!(settings.audio.bitrate_kbps, 320);
+        settings.format = OutputFormat::Mp4;
+        assert_eq!(quality_preset(&settings), None);
+        set_quality(&mut settings, 1);
+        assert_eq!(quality_preset(&settings), Some(1));
+        assert_eq!(settings.image.quality, 75);
+    }
 
     #[test]
     fn saved_web_profile_roundtrips_without_losing_legacy_defaults_and_obeys_menu_settings() {

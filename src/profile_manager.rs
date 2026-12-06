@@ -38,6 +38,8 @@ pub(crate) enum ProfileManagerAction {
 
 struct Draft {
     id: Option<String>,
+    from_options: bool,
+    focus_name: bool,
     name: String,
     show_in_menu: bool,
     settings: ConversionSettings,
@@ -52,6 +54,8 @@ impl Draft {
         let family = FormatFamily::of_output(settings.format);
         Self {
             id: None,
+            from_options: false,
+            focus_name: true,
             name: String::new(),
             show_in_menu: true,
             settings,
@@ -63,6 +67,8 @@ impl Draft {
     fn from_profile(profile: &ConversionProfile) -> Self {
         Self {
             id: Some(profile.id.clone()),
+            from_options: false,
+            focus_name: false,
             name: profile.name.clone(),
             show_in_menu: profile.show_in_menu,
             family: FormatFamily::of_output(profile.settings.format),
@@ -111,8 +117,14 @@ pub(crate) struct ProfileManager {
 
 impl ProfileManager {
     pub(crate) fn new_profile(&mut self, settings: ConversionSettings) {
-        self.draft = Some(Draft::new(settings));
+        self.draft = Some(Draft {
+            from_options: true,
+            ..Draft::new(settings)
+        });
         self.notice = None;
+    }
+    pub(crate) fn is_from_options(&self) -> bool {
+        self.draft.as_ref().is_some_and(|draft| draft.from_options)
     }
     pub(crate) fn edit_profile(&mut self, profile: &ConversionProfile) {
         self.draft = Some(Draft::from_profile(profile));
@@ -130,6 +142,7 @@ impl ProfileManager {
     pub(crate) fn saved(&mut self, id: String) {
         if let Some(draft) = &mut self.draft {
             draft.id = Some(id);
+            draft.from_options = false;
         }
     }
     pub(crate) fn clear_editor(&mut self) {
@@ -195,7 +208,8 @@ impl ProfileManager {
             )
             .clicked()
             {
-                self.new_profile(ConversionSettings::default());
+                self.draft = Some(Draft::new(ConversionSettings::default()));
+                self.notice = None;
             }
             if button(
                 ui,
@@ -329,6 +343,7 @@ impl ProfileManager {
                             let mut draft = Draft::from_profile(profile);
                             draft.id = None;
                             draft.name = duplicate_name(&profile.name);
+                            draft.focus_name = true;
                             self.draft = Some(draft);
                         }
                         if button(ui, FluentIcon::Export, tr("Esporta…", "Export…"), true).clicked()
@@ -511,12 +526,33 @@ fn draft_editor(
             },
             theme::SUBTITLE,
         ));
-        ui.add(
-            egui::TextEdit::singleline(&mut draft.name)
-                .hint_text(tr("Nome del profilo", "Profile name"))
-                .char_limit(40)
-                .desired_width(f32::INFINITY),
-        );
+        ui.horizontal(|ui| {
+            let width = ui.available_width() - if draft.from_options { 178. } else { 0. };
+            let name = ui.add(
+                egui::TextEdit::singleline(&mut draft.name)
+                    .hint_text(tr("Nome del profilo", "Profile name"))
+                    .char_limit(40)
+                    .desired_width(width.max(120.)),
+            );
+            if std::mem::take(&mut draft.focus_name) {
+                name.request_focus();
+                name.scroll_to_me(Some(egui::Align::Center));
+            }
+            if draft.from_options {
+                let ready = !draft.name.trim().is_empty()
+                    && (!draft.filter_inputs || !draft.inputs.is_empty());
+                let save = ui.add_enabled(
+                    ready,
+                    theme::primary_save(ui.ctx(), tr("Salva profilo", "Save profile")),
+                );
+                if ready
+                    && (save.clicked()
+                        || (name.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))))
+                {
+                    action = Some(draft.save_action(false));
+                }
+            }
+        });
         ui.checkbox(
             &mut draft.show_in_menu,
             tr("Mostra nel menu Converti in", "Show in the Convert to menu"),
@@ -686,13 +722,12 @@ fn draft_editor(
         );
     }
     ui.horizontal_wrapped(|ui| {
-        if button(
-            ui,
-            FluentIcon::Check,
-            tr("Salva profilo", "Save profile"),
-            valid_name && has_inputs,
-        )
-        .clicked()
+        if ui
+            .add_enabled(
+                valid_name && has_inputs,
+                theme::primary_save(ui.ctx(), tr("Salva profilo", "Save profile")),
+            )
+            .clicked()
         {
             action = Some(draft.save_action(false));
         }
@@ -1270,6 +1305,30 @@ fn csv_label(value: CsvDelimiter) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_pending_drafts_started_in_options_return_to_options() {
+        let mut manager = ProfileManager::default();
+        assert!(!manager.is_from_options());
+        manager.new_profile(ConversionSettings::default());
+        manager.notify("Save failed".into(), true);
+        assert!(manager.is_from_options());
+        manager.saved("saved".into());
+        assert!(!manager.is_from_options());
+
+        manager.new_profile(ConversionSettings::default());
+        manager.clear_editor();
+        assert!(!manager.is_from_options());
+        assert!(!Draft::new(ConversionSettings::default()).from_options);
+
+        let mut profiles = ConversionProfiles::default();
+        let id = profiles
+            .create("Audio".into(), false, ConversionSettings::default())
+            .unwrap();
+        manager.new_profile(ConversionSettings::default());
+        manager.edit_profile(profiles.get(&id).unwrap());
+        assert!(!manager.is_from_options());
+    }
+
     #[test]
     fn draft_target_changes_keep_quality_and_do_not_turn_empty_filters_into_all() {
         let mut settings = ConversionSettings::default();

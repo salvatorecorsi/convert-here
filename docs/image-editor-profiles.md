@@ -40,6 +40,10 @@ Questo è un impaginatore di testo semplice. I file Word e gli altri documenti O
 
 ## Salvare e usare i profili
 
+In **Opzioni → Profilo** scegli una delle ricette compatibili. Il nome rimane visibile anche quando cambi le opzioni. **Modificato** indica che i valori attuali differiscono da quelli salvati. **Ripristina profilo** riporta tutti i controlli ai valori del profilo. Puoi anche scegliere **Mantieni le opzioni senza profilo** dal menu.
+
+**Salva profilo…** crea una nuova ricetta con le opzioni correnti. Dopo il salvataggio, se il profilo è compatibile con i file e i formati attivi, torni alla lista con il nuovo profilo selezionato. Per aggiornare una ricetta esistente usa **Profili → Modifica**. Il profilo predefinito per i nuovi file si sceglie separatamente.
+
 La scheda **Profili** contiene il manager: **Nuovo**, modifica, duplicazione, rinomina, eliminazione, scelta del predefinito e visibilità in **Converti in**. Puoi salvare fino a **32 profili**, di cui **8 visibili nel menu**. Scegli famiglia e formato di uscita, imposta le opzioni pertinenti, poi usa **Salva profilo**. **Editor immagine e pagina…** apre gli strumenti visivi quando gli ingressi del profilo li consentono. Puoi salvare una ricetta anche dall'editor.
 
 Il profilo conserva le opzioni, il nome, la visibilità e l'eventuale cartella di destinazione. Il nome scelto dall'utente non viene tradotto quando cambia la lingua dell'interfaccia. L'immagine usata per la prova, il testo digitato e le anteprime non fanno parte del profilo. Un profilo immagine si applica alle immagini; un profilo pagina creato per TXT o testo semplice si applica al dominio compatibile indicato dalle sue opzioni.

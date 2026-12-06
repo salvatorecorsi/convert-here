@@ -615,7 +615,7 @@ impl ImageEditor {
                         ui.label(theme::heading(tr("Salva le mie impostazioni", "Save my settings"), theme::BODY));
                         ui.add(egui::TextEdit::singleline(&mut self.profile_name).hint_text(tr("Per esempio: Salva per web", "For example: Save for web")).char_limit(40));
                         ui.checkbox(&mut self.profile_menu, tr("Mostra in Converti in", "Show in Convert to"));
-                        if ui.add_enabled(!self.profile_name.trim().is_empty(), egui::Button::new(if self.profile_id.is_some() { tr("Aggiorna profilo", "Update profile") } else { tr("Salva profilo", "Save profile") })).clicked() {
+                        if ui.add_enabled(!self.profile_name.trim().is_empty(), theme::primary_save(ui.ctx(), if self.profile_id.is_some() { tr("Aggiorna profilo", "Update profile") } else { tr("Salva profilo", "Save profile") })).clicked() {
                             action = Some(EditorAction::SaveProfile { id: self.profile_id.clone(), name: self.profile_name.clone(), show_in_menu: self.profile_menu, settings: self.settings.clone() });
                         }
                         if ui.add(egui::Button::new(tr("Usa come impostazioni predefinite", "Use as default settings")).wrap()).clicked() {
