@@ -1,6 +1,9 @@
 //! Single-track trim/gain editor. Source overviews and conversions run on workers.
+#[path = "wave_detail.rs"]
+mod wave_detail;
 use crate::theme::{self, FluentIcon};
 use eframe::egui::{self, Color32, RichText};
+use std::ops::Range;
 use std::{
     path::PathBuf,
     sync::{
@@ -72,22 +75,306 @@ impl Selection {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TrackView {
+    start: f64,
+    zoom: f64,
+}
+
+impl Default for TrackView {
+    fn default() -> Self {
+        Self {
+            start: 0.,
+            zoom: 1.,
+        }
+    }
+}
+
+impl TrackView {
+    fn window(self, duration: f64) -> Range<f64> {
+        self.start..(self.start + duration / self.zoom).min(duration)
+    }
+
+    fn pan_to(&mut self, start: f64, duration: f64) {
+        self.start = start.clamp(0., (duration - duration / self.zoom).max(0.));
+    }
+
+    fn zoom_by(&mut self, factor: f64, anchor: f64, duration: f64) {
+        let at = self.start + anchor * duration / self.zoom;
+        // Never magnify a window shorter than 50 ms.
+        self.zoom = (self.zoom * factor).clamp(1., (duration / 0.05).clamp(1., 65536.));
+        if self.zoom < 1.00001 {
+            *self = Self::default();
+        } else {
+            self.pan_to(at - anchor * duration / self.zoom, duration);
+        }
+    }
+
+    fn controls(&mut self, ui: &mut egui::Ui, duration: f64) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.;
+            ui.spacing_mut().button_padding.x = 8.;
+            if ui
+                .button("−")
+                .on_hover_text(tr("Riduci", "Zoom out"))
+                .clicked()
+            {
+                self.zoom_by(0.5, 0.5, duration);
+            }
+            let label = if self.zoom < 10. {
+                format!("{:.1}×", self.zoom)
+            } else {
+                format!("{:.0}×", self.zoom)
+            };
+            if ui
+                .button(label)
+                .on_hover_text(tr("Mostra tutta la traccia", "Fit entire track"))
+                .clicked()
+            {
+                *self = Self::default();
+            }
+            if ui
+                .button("+")
+                .on_hover_text(tr("Ingrandisci", "Zoom in"))
+                .clicked()
+            {
+                self.zoom_by(2., 0.5, duration);
+            }
+            ui.separator();
+            let view = self.window(duration);
+            ui.monospace(format!(
+                "{} – {}",
+                time_label(view.start),
+                time_label(view.end)
+            ));
+        });
+        if self.zoom > 1. {
+            let (bar, response) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), 14.),
+                egui::Sense::click_and_drag(),
+            );
+            let colors = theme::palette(ui.ctx());
+            let span = (bar.width() / self.zoom as f32).max(20.);
+            let travel = bar.width() - span;
+            let max = duration - duration / self.zoom;
+            let thumb = |start: f64| {
+                egui::Rect::from_min_size(
+                    bar.min + egui::vec2(travel * (start / max) as f32, 2.),
+                    egui::vec2(span, 10.),
+                )
+            };
+            if travel > 0. && response.dragged_by(egui::PointerButton::Primary) {
+                self.pan_to(
+                    self.start + f64::from(response.drag_delta().x / travel) * max,
+                    duration,
+                );
+            } else if response.clicked()
+                && let Some(pos) = response.interact_pointer_pos()
+            {
+                self.pan_to(
+                    f64::from((pos.x - bar.left() - span / 2.) / travel.max(1.)) * max,
+                    duration,
+                );
+            }
+            ui.painter()
+                .rect_filled(bar.shrink2(egui::vec2(0., 4.)), 4., colors.stroke);
+            ui.painter().rect_filled(
+                thumb(self.start),
+                5.,
+                if response.hovered() || response.dragged() {
+                    colors.accent
+                } else {
+                    colors.secondary
+                },
+            );
+            response
+                .on_hover_cursor(egui::CursorIcon::Grab)
+                .on_hover_text(tr("Scorri lungo la traccia", "Pan along the track"));
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TrackDrag {
+    Seek,
+    Edge {
+        handle: Handle,
+        pressed_x: f32,
+        original: f64,
+        moved: bool,
+    },
+}
+
+#[derive(Default)]
+struct TrackChange {
+    trim: bool,
+    seek: Option<f64>,
+}
+
 #[derive(Default)]
 struct Timeline {
     #[cfg(windows)]
     focus_id: Option<egui::Id>,
-    active: Option<Handle>,
+    active: Option<TrackDrag>,
+    view: TrackView,
+    pan_x: Option<f32>,
+    detail: wave_detail::WaveDetail,
     selected_end: bool,
     playhead: Option<f64>,
 }
 impl Timeline {
+    fn pointer(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        content: egui::Rect,
+        selection: &mut Selection,
+    ) -> Option<f64> {
+        use egui::{CursorIcon, PointerButton};
+        if !ui.is_enabled()
+            || egui::Popup::is_any_open(ui.ctx())
+            || !ui.memory(|m| m.allows_interaction(ui.layer_id()))
+        {
+            self.active = None;
+            self.pan_x = None;
+            return None;
+        }
+        let fraction = |x: f32| f64::from(((x - content.left()) / content.width()).clamp(0., 1.));
+        let duration = selection.duration;
+        let (pointer, press, down, middle, grab, zoom) = ui.input(|i| {
+            // Press and release can be delivered together. Preserve the actual
+            // press point to distinguish a handle drag from a waveform click.
+            let press = i.events.iter().find_map(|e| match e {
+                egui::Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    ..
+                } => Some(*pos),
+                _ => None,
+            });
+            (
+                i.pointer.interact_pos(),
+                press,
+                i.pointer.primary_down(),
+                i.pointer.middle_down(),
+                i.pointer.button_pressed(PointerButton::Middle),
+                i.zoom_delta(),
+            )
+        });
+        let within = |p: egui::Pos2| {
+            response.rect.contains(p)
+                && ui.clip_rect().contains(p)
+                && ui.ctx().layer_id_at(p) == Some(ui.layer_id())
+        };
+        if let Some(pos) = pointer.filter(|p| within(*p))
+            && self.active.is_none()
+        {
+            if zoom != 1. {
+                self.view
+                    .zoom_by(f64::from(zoom), fraction(pos.x), duration);
+            }
+            if grab && self.view.zoom > 1. {
+                self.pan_x = Some(pos.x);
+            }
+        }
+        if !middle {
+            self.pan_x = None;
+        }
+        if let (Some(x), Some(pos)) = (self.pan_x, pointer) {
+            self.view.pan_to(
+                self.view.start
+                    + f64::from((x - pos.x) / content.width()) * duration / self.view.zoom,
+                duration,
+            );
+            self.pan_x = Some(pos.x);
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+            return None;
+        }
+        let view = self.view;
+        let window = view.window(duration);
+        let span = window.end - window.start;
+        let at = |x| (view.start + fraction(x) * span).min(duration);
+        let selected_end = self.selected_end;
+        let hit = |pos: egui::Pos2| {
+            let on_grip = (pos.y - content.top()).abs() <= 14.;
+            if !on_grip && !(content.top()..=content.bottom()).contains(&pos.y) {
+                return None;
+            }
+            let tolerance = if on_grip { 10. } else { 5. };
+            let distance = |time: f64| {
+                let offset = (time - view.start) / span;
+                if !(window.start..=window.end).contains(&time) {
+                    return f32::INFINITY;
+                }
+                (content.left() + offset as f32 * content.width() - pos.x).abs()
+            };
+            let (a, b) = (distance(selection.start), distance(selection.end));
+            if a.min(b) > tolerance {
+                None
+            } else if a < b || a == b && !selected_end {
+                Some((Handle::Start, selection.start))
+            } else {
+                Some((Handle::End, selection.end))
+            }
+        };
+        if let Some(origin) = press.filter(|p| within(*p)) {
+            response.request_focus();
+            if let Some((handle, original)) = hit(origin) {
+                self.selected_end = handle == Handle::End;
+                self.active = Some(TrackDrag::Edge {
+                    handle,
+                    pressed_x: origin.x,
+                    original,
+                    moved: false,
+                });
+            } else if content.contains(origin) && self.playhead.is_some() {
+                self.active = Some(TrackDrag::Seek);
+            }
+        }
+        if let Some(pos) = pointer.filter(|p| within(*p)) {
+            if matches!(self.active, Some(TrackDrag::Edge { .. }))
+                || (self.active.is_none() && hit(pos).is_some())
+            {
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+            } else if content.contains(pos) && self.playhead.is_some() {
+                ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+            }
+        }
+        let mut seek = None;
+        if let (Some(drag), Some(pos)) = (self.active.as_mut(), pointer.or(press)) {
+            match drag {
+                TrackDrag::Seek => seek = Some(at(pos.x)),
+                TrackDrag::Edge {
+                    handle,
+                    pressed_x,
+                    original,
+                    moved,
+                } => {
+                    let dx = pos.x - *pressed_x;
+                    *moved |= dx.abs() >= 2.;
+                    if *moved {
+                        let time = *original + f64::from(dx / content.width()) * span;
+                        selection.set(*handle, time.clamp(window.start, window.end));
+                    } else if !down && self.playhead.is_some() {
+                        seek = Some(at(*pressed_x));
+                    }
+                }
+            }
+        }
+        if !down {
+            self.active = None;
+        }
+        seek
+    }
+
     fn show(
         &mut self,
         ui: &mut egui::Ui,
         selection: &mut Selection,
         wave: Option<&egui::TextureHandle>,
         frames: &[(f64, egui::TextureHandle)],
-    ) -> bool {
+    ) -> TrackChange {
         let compact = theme::compact_options(ui.ctx()) && !frames.is_empty();
         let wave_height = if compact { 78.0 } else { 118.0 };
         let frame_height = if compact { 52.0 } else { 72.0 };
@@ -108,17 +395,34 @@ impl Timeline {
         }
         let content = rect.shrink2(egui::vec2(12.0, 18.0));
         let colors = theme::palette(ui.ctx());
-        let x = |time: f64| content.left() + (time / selection.duration) as f32 * content.width();
+        let before = *selection;
+        let seek = self.pointer(ui, &response, content, selection);
+        if let Some(time) = seek {
+            self.playhead = Some(time);
+        }
+        let window = self.view.window(selection.duration);
+        let span = window.end - window.start;
+        let x =
+            |time: f64| content.left() + ((time - window.start) / span) as f32 * content.width();
         let left = x(selection.start);
         let right = x(selection.end);
         ui.painter().rect_filled(rect, 8.0, colors.card_hover);
         let wave_rect =
             egui::Rect::from_min_size(content.min, egui::vec2(content.width(), wave_height));
-        if let Some(wave) = wave {
+        let detail = self.detail.get(&window);
+        if let Some(wave) = detail.or(wave) {
+            let (u, v) = if detail.is_some() {
+                (0., 1.)
+            } else {
+                (
+                    (window.start / selection.duration) as f32,
+                    (window.end / selection.duration) as f32,
+                )
+            };
             ui.painter().image(
                 wave.id(),
                 wave_rect,
-                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                egui::Rect::from_min_max(egui::pos2(u, 0.0), egui::pos2(v, 1.0)),
                 Color32::WHITE,
             );
         } else {
@@ -138,15 +442,22 @@ impl Timeline {
             );
         }
         if !frames.is_empty() {
-            let width = content.width() / frames.len() as f32;
-            for (index, (time, texture)) in frames.iter().enumerate() {
+            let visible = |t: f64| t >= window.start && t <= window.end;
+            let count = frames.iter().filter(|(t, _)| visible(*t)).count();
+            let width = (content.width() / count.max(1) as f32)
+                .min(content.width() / frames.len() as f32 * 1.5);
+            let mut next_left = content.left();
+            for (index, (time, texture)) in frames.iter().filter(|(t, _)| visible(*t)).enumerate() {
                 let frame = egui::Rect::from_min_size(
                     egui::pos2(
-                        content.left() + index as f32 * width,
+                        (x(*time) - width * 0.5)
+                            .max(next_left)
+                            .min(content.right() - width * (count - index) as f32),
                         wave_rect.bottom() + 6.0,
                     ),
                     egui::vec2((width - 4.0).max(1.0), frame_height),
                 );
+                next_left = frame.right() + 4.;
                 let source = texture.size_vec2();
                 let source_aspect = source.x / source.y;
                 let frame_aspect = frame.width() / frame.height();
@@ -181,27 +492,31 @@ impl Timeline {
                 );
             }
         }
+        let a = left.clamp(content.left(), content.right());
+        let b = right.clamp(content.left(), content.right());
         for outside in [
-            egui::Rect::from_min_max(content.min, egui::pos2(left, content.bottom())),
-            egui::Rect::from_min_max(egui::pos2(right, content.top()), content.max),
+            egui::Rect::from_min_max(content.min, egui::pos2(a, content.bottom())),
+            egui::Rect::from_min_max(egui::pos2(b, content.top()), content.max),
         ] {
             ui.painter()
-                .rect_filled(outside, 0.0, Color32::from_black_alpha(125));
+                .rect_filled(outside, 0.0, Color32::from_black_alpha(110));
         }
-        let selected = egui::Rect::from_min_max(
-            egui::pos2(left, content.top()),
-            egui::pos2(right, content.bottom()),
-        );
-        ui.painter().rect_stroke(
-            selected,
-            0.0,
-            egui::Stroke::new(2.0_f32, colors.accent),
-            egui::StrokeKind::Inside,
-        );
+        // Do not invent a handle where a selection crosses the viewport.
+        if a < b {
+            for y in [content.top(), content.bottom()] {
+                ui.painter().line_segment(
+                    [egui::pos2(a, y), egui::pos2(b, y)],
+                    egui::Stroke::new(2.0_f32, colors.accent),
+                );
+            }
+        }
         for (handle, position, label) in [
             (Handle::Start, left, tr("Inizio", "Start")),
             (Handle::End, right, tr("Fine", "End")),
         ] {
+            if !(content.left()..=content.right()).contains(&position) {
+                continue;
+            }
             let focus = response.has_focus() && self.selected_end == (handle == Handle::End);
             let color = if focus { colors.text } else { colors.accent };
             ui.painter().line_segment(
@@ -232,8 +547,11 @@ impl Timeline {
                 colors.text,
             );
         }
-        if let Some(time) = self.playhead {
-            let px = x(time.clamp(selection.start, selection.end));
+        if let Some(time) = self
+            .playhead
+            .filter(|t| (window.start..=window.end).contains(t))
+        {
+            let px = x(time);
             let top = egui::pos2(px, content.top());
             let line = [top, egui::pos2(px, content.bottom())];
             ui.painter()
@@ -241,46 +559,6 @@ impl Timeline {
             ui.painter()
                 .line_segment(line, egui::Stroke::new(1.5_f32, Color32::WHITE));
             ui.painter().circle_filled(top, 4.5, colors.text);
-        }
-        let before = *selection;
-        let pressed = ui.input(|input| input.pointer.primary_pressed());
-        let origin = ui.input(|input| input.pointer.press_origin());
-        // Native events can coalesce press+move into one frame; use press origin.
-        if ui.is_enabled()
-            && pressed
-            && let Some(origin) = origin
-            && rect.contains(origin)
-            && ui.clip_rect().contains(origin)
-            && ui.ctx().layer_id_at(origin) == Some(ui.layer_id())
-        {
-            let start_distance = (origin.x - left).abs();
-            let end_distance = (origin.x - right).abs();
-            let handle = if start_distance < end_distance
-                || start_distance == end_distance && !self.selected_end
-            {
-                Handle::Start
-            } else {
-                Handle::End
-            };
-            self.selected_end = handle == Handle::End;
-            self.active = Some(handle);
-            response.request_focus();
-        }
-        if let Some(handle) = self.active {
-            if let Some(pointer) = ui.input(|input| {
-                input
-                    .pointer
-                    .interact_pos()
-                    .or_else(|| input.pointer.latest_pos())
-            }) {
-                selection.set(
-                    handle,
-                    f64::from((pointer.x - content.left()) / content.width()) * selection.duration,
-                );
-            }
-            if !ui.input(|input| input.pointer.primary_down()) {
-                self.active = None;
-            }
         }
         if ui.is_enabled() && response.has_focus() {
             let selected = if self.selected_end {
@@ -322,7 +600,10 @@ impl Timeline {
             });
         }
         response.on_hover_text(tr("Trascina i bordi o spostali con le frecce di 0,1 s. Con Maiusc sposti di 1 s, con Alt di 0,01 s. Invio cambia bordo.", "Drag the edges or move them with the arrows by 0.1 s. Shift moves by 1 s, Alt by 0.01 s. Enter switches edges."));
-        *selection != before
+        TrackChange {
+            trim: *selection != before,
+            seek,
+        }
     }
 }
 
@@ -366,6 +647,17 @@ impl Transport {
         }
     }
 
+    // A click outside the cut is a one-off preview, never an edit.
+    fn first_pass(&self, range: &Range<f64>, duration: f64) -> Range<f64> {
+        if self.position >= duration {
+            range.clone()
+        } else if self.position >= range.end {
+            self.position..duration
+        } else {
+            self.position..range.end
+        }
+    }
+
     fn space_shortcut(&self, ui: &egui::Ui, timeline_id: Option<egui::Id>) -> bool {
         if !ui.is_enabled() || egui::Popup::is_any_open(ui.ctx()) {
             return false;
@@ -404,15 +696,17 @@ impl Transport {
     fn controls(
         &mut self,
         ui: &mut egui::Ui,
-        range: std::ops::Range<f64>,
+        range: Range<f64>,
+        duration: f64,
         timeline_id: Option<egui::Id>,
     ) {
         let shortcut = self.space_shortcut(ui, timeline_id);
+        // Keep slider and counter on the same source clock as the zoomed waveform.
         theme::section_title(ui, tr("Ascolto", "Playback"), |ui| {
             ui.monospace(format!(
                 "{} / {}",
-                time_label(self.position - range.start),
-                time_label(range.end - range.start)
+                time_label(self.position),
+                time_label(duration)
             ));
         });
         ui.horizontal_wrapped(|ui| {
@@ -431,7 +725,7 @@ impl Transport {
                 ));
             self.play_id = Some(play.id);
             if play.clicked() || shortcut {
-                if !self.playing && self.position >= range.end {
+                if !self.playing && self.position >= duration {
                     self.seek(range.start);
                 }
                 self.playing = !self.playing;
@@ -458,15 +752,15 @@ impl Transport {
                 ui,
                 ui.available_width(),
                 true,
-                egui::Slider::new(&mut cursor, range.start..=range.end)
+                egui::Slider::new(&mut cursor, 0.0..=duration)
                     .show_value(false)
                     .smart_aim(false)
                     .clamping(egui::SliderClamping::Edits)
                     .fixed_decimals(3),
             )
             .on_hover_text(tr(
-                "Sposta l’ascolto nella selezione senza cambiare il taglio.",
-                "Seek within the selection without changing the trim.",
+                "Sposta l’ascolto senza cambiare il taglio.",
+                "Seek without changing the trim.",
             ))
             .changed()
             {
@@ -896,17 +1190,15 @@ impl MediaEditor {
         {
             return;
         }
-        if !range.contains(&self.transport.position) {
-            self.transport.position = range.start;
-        }
+        let first = self.transport.first_pass(&range, preview.duration);
         let result = self.current_settings().and_then(|settings| {
-            media_preview::Playback::start(
+            media_preview::Playback::start_with_pass(
                 self.input.clone(),
                 self.tools.clone(),
                 preview.stamp.clone(),
                 settings,
                 range.clone(),
-                self.transport.position,
+                first,
                 self.transport.looping,
             )
         });
@@ -1097,9 +1389,26 @@ impl MediaEditor {
             theme::section_title(ui, tr("Ritaglio", "Trim"), |ui| {
                 reset = ui.link(tr("Intero file", "Entire file")).clicked();
             });
-            self.range_dirty |=
-                self.timeline
-                    .show(ui, selection, self.waveform.as_ref(), &self.frames);
+            let change = self
+                .timeline
+                .show(ui, selection, self.waveform.as_ref(), &self.frames);
+            self.range_dirty |= change.trim;
+            #[cfg(windows)]
+            if let Some(time) = change.seek {
+                self.transport.seek(time);
+                ui.ctx().request_repaint();
+            }
+            self.timeline.view.controls(ui, selection.duration);
+            if let Some(preview) = self.preview.as_ref().filter(|preview| preview.has_audio) {
+                let view = self.timeline.view;
+                self.timeline.detail.update(
+                    ui.ctx(),
+                    &self.input,
+                    &self.tools,
+                    &preview.stamp,
+                    (view.zoom > 1.).then(|| view.window(selection.duration)),
+                );
+            }
             ui.add_space(4.);
             ui.columns(3, |columns| {
                 for (index, handle, label, mut value) in [
@@ -1132,12 +1441,16 @@ impl MediaEditor {
                     ),
                 );
             });
-            ui.weak(tr(
-                "Trascina i bordi o usa le frecce. Invio cambia bordo.",
-                "Drag the edges or use the arrow keys. Enter switches edges.",
-            ));
+            ui.weak(if self.timeline.playhead.is_some() {
+                tr("Clic per spostare il cursore · Trascina i bordi per ritagliare · Ctrl + rotella per lo zoom",
+                    "Click to seek · Drag edges to trim · Ctrl + wheel to zoom")
+            } else {
+                tr("Trascina i bordi per ritagliare · Ctrl + rotella per lo zoom",
+                    "Drag edges to trim · Ctrl + wheel to zoom")
+            });
         });
         if reset {
+            self.timeline.view = TrackView::default();
             self.reset_range();
         }
     }
@@ -1200,14 +1513,12 @@ impl MediaEditor {
         }
         ui.add_enabled_ui(!self.is_busy(), |ui| {
             #[cfg(windows)]
-            if self
-                .preview
-                .as_ref()
-                .is_some_and(|preview| preview.has_audio)
+            if let Some(preview) = self.preview.as_ref().filter(|p| p.has_audio)
                 && let Some(range) = self.play_range()
             {
                 theme::options_frame(ui, |ui| {
-                    self.transport.controls(ui, range, self.timeline.focus_id)
+                    self.transport
+                        .controls(ui, range, preview.duration, self.timeline.focus_id)
                 });
                 self.timeline.playhead = Some(self.transport.position);
             }
@@ -1215,8 +1526,8 @@ impl MediaEditor {
         });
         if self.timeline.playhead.is_some() {
             ui.weak(tr(
-                "Spazio per riprodurre o mettere in pausa.",
-                "Press Space to play or pause.",
+                "Spazio per riprodurre o mettere in pausa. Invio cambia bordo sulla traccia.",
+                "Space plays or pauses. Enter switches handles on the timeline.",
             ));
         } else if self.selection.is_some() {
             ui.weak(tr(
@@ -1489,7 +1800,7 @@ mod tests {
         };
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                transport.controls(ui, 0.03..1.5, None);
+                transport.controls(ui, 0.03..1.5, 2., None);
             });
         });
         assert_eq!(transport.position, position);
@@ -1527,7 +1838,7 @@ mod tests {
                 }
                 egui::CentralPanel::default().show(ctx, |ui| {
                     name_id = Some(theme::editor_profile_name(ui, &mut name).id);
-                    transport.controls(ui, 0.1..1.5, Some(timeline));
+                    transport.controls(ui, 0.1..1.5, 2., Some(timeline));
                     ui.interact(
                         ui.available_rect_before_wrap(),
                         timeline,
@@ -1597,6 +1908,140 @@ mod tests {
         );
         rect
     }
+    #[test]
+    fn zoom_and_seek_share_the_pointer_time_without_moving_the_trim() {
+        let ctx = egui::Context::default();
+        theme::configure(&ctx);
+        let mut timeline = Timeline {
+            playhead: Some(0.),
+            ..Default::default()
+        };
+        let original = Selection {
+            start: 2.,
+            end: 8.,
+            duration: 10.,
+        };
+        let mut selection = original;
+        let area = timeline_frame(&ctx, vec![], &mut timeline, &mut selection)
+            .shrink2(egui::vec2(12., 18.));
+        let point = |fraction| egui::pos2(area.left() + area.width() * fraction, area.center().y);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut frame = |timeline: &mut Timeline, events| {
+            timeline_frame(&ctx, events, timeline, &mut selection);
+            assert_eq!(selection, original);
+        };
+        // A same-frame click on or near a trim line must not nudge it.
+        for f in [0.1, 0.202, 0.76, 0.95] {
+            let pos = point(f);
+            frame(&mut timeline, vec![button(pos, true), button(pos, false)]);
+            assert!((timeline.playhead.unwrap() - f64::from(f) * 10.).abs() < 0.0001);
+        }
+        let wheel = |modifiers| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0., 6.),
+            modifiers,
+        };
+        frame(
+            &mut timeline,
+            vec![
+                egui::Event::PointerMoved(point(0.7)),
+                wheel(egui::Modifiers::NONE),
+            ],
+        );
+        assert_eq!(timeline.view, TrackView::default());
+        let ctrl = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+        frame(&mut timeline, vec![wheel(ctrl)]);
+        let view = timeline.view;
+        assert!(view.zoom > 1.);
+        assert!((view.start + 7. / view.zoom - 7.).abs() < 0.0001);
+        frame(
+            &mut timeline,
+            vec![
+                button(point(0.4), true),
+                egui::Event::PointerMoved(point(0.6)),
+                button(point(0.6), false),
+            ],
+        );
+        assert!((timeline.playhead.unwrap() - (view.start + 6. / view.zoom)).abs() < 0.0001);
+        frame(
+            &mut timeline,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(10., 400.)),
+                wheel(ctrl),
+            ],
+        );
+        assert_eq!(timeline.view, view);
+        timeline.view.zoom_by(0.001, 0.6, 10.);
+        assert_eq!(timeline.view, TrackView::default());
+    }
+
+    #[test]
+    fn zoomed_drag_stays_on_the_handle_grabbed_at_press() {
+        let ctx = egui::Context::default();
+        theme::configure(&ctx);
+        let mut timeline = Timeline {
+            view: TrackView {
+                start: 4.,
+                zoom: 5.,
+            },
+            playhead: Some(5.),
+            ..Default::default()
+        };
+        let mut selection = Selection {
+            start: 1.,
+            end: 5.5,
+            duration: 10.,
+        };
+        let area = timeline_frame(&ctx, vec![], &mut timeline, &mut selection)
+            .shrink2(egui::vec2(12., 18.));
+        let press = egui::pos2(area.left() + 0.75 * area.width() + 4., area.top());
+        let end = press - egui::vec2(area.width() * 0.25, 0.);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        timeline_frame(
+            &ctx,
+            vec![
+                button(press, true),
+                egui::Event::PointerMoved(end),
+                button(end, false),
+            ],
+            &mut timeline,
+            &mut selection,
+        );
+        assert!((selection.end - 5.).abs() < 0.0001);
+        assert_eq!(selection.start, 1.);
+        assert_eq!(timeline.playhead, Some(5.));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn preview_from_outside_the_selection_preserves_loop_bounds() {
+        let range = 2.0..4.0;
+        let mut player = Transport {
+            looping: true,
+            ..Default::default()
+        };
+        for (at, pass) in [
+            (1., 1.0..4.0),
+            (3., 3.0..4.0),
+            (5., 5.0..8.0),
+            (8., 2.0..4.0),
+        ] {
+            player.seek(at);
+            assert_eq!(player.first_pass(&range, 8.), pass);
+            assert!(player.looping);
+        }
+    }
+
     #[test]
     fn timeline_handles_coalesced_native_drag_and_keyboard_without_crossing_edges() {
         let ctx = egui::Context::default();

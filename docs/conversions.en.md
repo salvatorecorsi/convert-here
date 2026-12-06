@@ -50,9 +50,13 @@ Input must be uncompressed UTF-8 SVG, at most **4 MiB**. Raster dimensions are l
 
 Choose **Edit…** beside an audio or video file. A single timeline shows the source waveform and, for video, a strip of source frames when previews are available. Drag the in/out handles or enter seconds. With the timeline focused, **Enter** switches handles, **←/→** moves it by 0.1 seconds, **Shift** uses 1-second steps, **Alt** uses 0.01-second steps, and **Home/End** moves it to a boundary. Long or unsupported sources can lack a preview while numeric trimming remains available.
 
+Use **Ctrl + wheel** over the waveform to zoom around the pointer. Pan using the scrollbar or hold the wheel and drag. Click the zoom factor to fit the entire track without resetting the trim.
+
+Click or drag on the waveform to seek, even when paused. To edit the trim, start dragging on a handle or its vertical line. The playback counter shows the position in the full file.
+
 Gain ranges from **−60 to +20 dB**, with mute. This is a simple volume adjustment, not a limiter; positive gain can clip. If normalization is enabled, gain is applied afterwards. **Save as…** converts the selected interval to one new file without overwriting an existing file. **Use these settings** updates the active conversion settings without automatically saving an output; **Save profile…** stores the recipe.
 
-With FFmpeg on Windows, **Play** starts previewing your selection. **Pause** keeps your position. Press **Space** to start, pause or resume playback. When editing text, Space still inserts a space. Seek within the selection or use **Back to start**. Enable **Loop selection** to hear the cut repeatedly. Moving a trim handle during playback restarts the preview at the new beginning. Preview respects the duration limit, gain, mute and compatible audio filters. TXT output previews the trimmed source. Preview uses 48 kHz stereo PCM, so final codec compression can sound different. Selections up to 60 seconds loop from memory. Longer intervals may have a brief gap between passes.
+With FFmpeg on Windows, **Play** starts previewing your selection. **Pause** keeps your position. Press **Space** to start, pause or resume playback. When editing text, Space still inserts a space. Use **Back to start** to return to the start of the selection. Enable **Loop selection** to hear the cut repeatedly. If you click past the end handle, you can hear the rest of the file. With looping enabled, the next pass returns to the original selection. Moving a trim handle during playback restarts the preview at the new beginning. Preview respects the duration limit, gain, mute and compatible audio filters. TXT output previews the trimmed source. Preview uses 48 kHz stereo PCM, so final codec compression can sound different. Selections up to 60 seconds loop from memory. Longer intervals may have a brief gap between passes.
 
 ## Local audio/video → TXT transcription
 

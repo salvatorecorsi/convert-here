@@ -133,6 +133,11 @@ fn metadata(bytes: &[u8]) -> Result<Metadata> {
 }
 
 fn waveform(bytes: &[u8]) -> Result<RgbaImage> {
+    let peaks = peak_levels(bytes, 300)?;
+    Ok(draw_waveform(&peaks, peaks.len() as f64))
+}
+
+fn peak_levels(bytes: &[u8], limit: usize) -> Result<Vec<f64>> {
     let text = std::str::from_utf8(bytes)?;
     let peaks: Vec<f64> = text
         .lines()
@@ -151,21 +156,28 @@ fn waveform(bytes: &[u8]) -> Result<RgbaImage> {
         })
         .collect::<Result<_>>()?;
     ensure!(
-        !peaks.is_empty() && peaks.len() <= 300,
+        !peaks.is_empty() && peaks.len() <= limit,
         tr(
             "Campioni dell’anteprima non validi",
             "Invalid overview samples"
         )
     );
+    Ok(peaks)
+}
+
+fn draw_waveform(peaks: &[f64], bins: f64) -> RgbaImage {
     let mut pixels = RgbaImage::new(1200, 160);
     for x in 0..1200 {
-        let peak = peaks[(x as usize * peaks.len() / 1200).min(peaks.len() - 1)];
+        // A window may end in a partial bin, or extend past the audio track
+        // in a video. Keep each bin on its time axis and leave missing audio flat.
+        let index = (f64::from(x) * bins / 1200.0) as usize;
+        let peak = peaks.get(index).copied().unwrap_or(0.);
         let height = (peak.sqrt() * 76.0).round() as u32;
         for y in 79_u32.saturating_sub(height)..=(80 + height).min(159) {
             pixels.put_pixel(x, y, image::Rgba([0, 95, 184, 255]));
         }
     }
-    Ok(pixels)
+    pixels
 }
 
 fn capture(command: Command, cancel: &AtomicBool, timeout: Duration) -> Result<Vec<u8>> {
@@ -227,6 +239,46 @@ fn ffmpeg(tools: &ToolPaths, input: &Path, time: Option<f64>) -> Result<Command>
         .args(["-protocol_whitelist", "file,pipe", "-i"])
         .arg(input);
     Ok(command)
+}
+
+/// Generate a fresh peak envelope for a zoomed time window. Only bounded
+/// metadata crosses the process boundary, even on long inputs.
+pub fn waveform_window(
+    input: &Path,
+    tools: &ToolPaths,
+    stamp: &SourceStamp,
+    range: std::ops::Range<f64>,
+    cancel: &AtomicBool,
+) -> Result<RgbaImage> {
+    cancelled(cancel)?;
+    let span = range.end - range.start;
+    ensure!(
+        range.start >= 0. && span > 0. && span <= 6. * 3600.,
+        tr("Intervallo audio non valido", "Invalid audio interval")
+    );
+    stamp.verify(input)?;
+
+    // Keep each FFmpeg frame below one million samples, and 512 metadata
+    // records within the 64 KiB capture budget. Trim before computing peaks
+    // so that the last bin cannot include samples beyond the visible edge.
+    const BINS: u32 = 512;
+    let rate = if span > 10_000. { 22_050 } else { 48_000 };
+    let total = (span * f64::from(rate)).round().max(1.) as u32;
+    let chunk = total.div_ceil(BINS);
+    let filter = format!(
+        "aresample={rate},atrim=end_sample={total},asetnsamples=n={chunk}:p=0,\
+         astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=Peak_level,\
+         ametadata=mode=print:key=lavfi.astats.Overall.Peak_level:file=-"
+    );
+    let mut command = ffmpeg(tools, input, Some(range.start))?;
+    command.args([
+        "-map", "0:a:0", "-vn", "-sn", "-dn", "-af", &filter, "-threads", "1", "-f", "null", "-",
+    ]);
+    let bytes = capture(command, cancel, Duration::from_secs(15))?;
+    cancelled(cancel)?;
+    stamp.verify(input)?;
+    let peaks = peak_levels(&bytes, BINS as usize)?;
+    Ok(draw_waveform(&peaks, f64::from(total) / f64::from(chunk)))
 }
 
 pub fn prepare(
@@ -494,6 +546,47 @@ mod tests {
         assert_eq!(image.get_pixel(1199, 55)[3], 0);
         assert!(waveform(b"lavfi.astats.Overall.Peak_level=NaN\n").is_err());
     }
+
+    #[test]
+    fn waveform_window_places_a_brief_pulse_at_the_requested_time() -> Result<()> {
+        let tools = ToolPaths::discover();
+        let Some(ffmpeg) = &tools.ffmpeg else {
+            eprintln!("SKIP waveform window: FFmpeg unavailable");
+            return Ok(());
+        };
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("pulse.wav");
+        let cancel = AtomicBool::new(false);
+        let mut command = Command::new(ffmpeg);
+        command
+            .args([
+                "-v",
+                "error",
+                "-nostdin",
+                "-f",
+                "lavfi",
+                "-i",
+                r"aevalsrc=if(between(t\,0.570\,0.580)\,0.5\,0):s=44100:d=1",
+                "-c:a",
+                "pcm_s16le",
+            ])
+            .arg(&input);
+        capture(command, &cancel, Duration::from_secs(10))?;
+        let stamp = SourceStamp::read(&input)?;
+        let image = waveform_window(&input, &tools, &stamp, 0.5..0.65, &cancel)?;
+        assert_eq!(image.dimensions(), (1200, 160));
+        assert_ne!(image.get_pixel(600, 50)[3], 0);
+        assert_eq!(image.get_pixel(500, 50)[3], 0);
+        assert_eq!(image.get_pixel(700, 50)[3], 0);
+        let silent = waveform_window(&input, &tools, &stamp, 0.52..0.56, &cancel)?;
+        assert!((0..1200).all(|x| silent.get_pixel(x, 50)[3] == 0));
+        assert!(waveform_window(&input, &tools, &stamp, 0.5..0.5, &cancel).is_err());
+        assert!(
+            waveform_window(&input, &tools, &stamp, 0.5..0.65, &AtomicBool::new(true)).is_err()
+        );
+        Ok(())
+    }
+
     #[test]
     fn metadata_excludes_cover_art_and_uses_finite_duration() {
         let info = metadata(br#"{"format":{"duration":"2.5"},"streams":[{"index":0,"codec_type":"video","disposition":{"attached_pic":1}},{"index":1,"codec_type":"audio"}]}"#).unwrap();

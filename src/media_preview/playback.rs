@@ -52,18 +52,33 @@ impl Playback {
         position: f64,
         looping: bool,
     ) -> Result<Self> {
+        let first = position..range.end;
+        Self::start_with_pass(input, tools, stamp, settings, range, first, looping)
+    }
+
+    /// Audition from a clicked source position, including outside the trim.
+    /// Subsequent passes always use the unmodified selection.
+    pub fn start_with_pass(
+        input: PathBuf,
+        tools: ToolPaths,
+        stamp: SourceStamp,
+        settings: ConversionSettings,
+        range: Range<f64>,
+        first: Range<f64>,
+        looping: bool,
+    ) -> Result<Self> {
         let signals = Arc::new(Signals {
             paused: AtomicBool::new(false),
             looping: AtomicBool::new(looping),
             stop: AtomicBool::new(false),
-            cursor: AtomicU64::new(position.to_bits()),
+            cursor: AtomicU64::new(first.start.to_bits()),
         });
         let control = Arc::clone(&signals);
         let worker = thread::Builder::new()
             .name("audio-preview".into())
             .spawn(move || {
                 let mut output = Output::open()?;
-                play(&control, range, position, &mut output, |at| {
+                play(&control, range, first, &mut output, |at| {
                     stamp.verify(&input)?;
                     let mut command = pcm_command(&input, &tools, &settings, at)?;
                     Decoder::start(&mut command)
@@ -228,7 +243,7 @@ impl Drop for Decoder {
 fn play(
     signals: &Signals,
     range: Range<f64>,
-    mut position: f64,
+    mut pass: Range<f64>,
     output: &mut Output,
     mut decode: impl FnMut(Range<f64>) -> Result<Decoder>,
 ) -> Result<()> {
@@ -238,13 +253,13 @@ fn play(
     let mut paused = false;
     while !signals.stop.load(Relaxed) {
         let mut decoder = if cache.is_empty() {
-            Some(decode(position..range.end)?)
+            Some(decode(pass.clone())?)
         } else {
             None
         };
-        let cache_pass = position == range.start && range.end - range.start <= 60.0;
+        let cache_pass = pass == range && range.end - range.start <= 60.0;
         let mut index = 0;
-        let start = position;
+        let start = pass.start;
         let mut bytes = 0u64;
         let mut last_data = Instant::now();
         loop {
@@ -311,10 +326,10 @@ fn play(
             index += 1;
             output.write(
                 block,
-                (start + bytes as f64 / f64::from(BYTES_PER_SECOND)).min(range.end),
+                (start + bytes as f64 / f64::from(BYTES_PER_SECOND)).min(pass.end),
             )?;
         }
-        position = range.start;
+        pass = range.clone();
     }
     Ok(())
 }
@@ -518,6 +533,33 @@ mod tests {
             .media_options
             .insert("audio_volume".into(), "1,invalid".into());
         assert!(pcm_command(&input, &tools, &settings, 0.0..0.25).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires a Windows playback device"]
+    fn silent_device_returns_to_the_trim_after_a_seek_past_its_end() {
+        let Some((_dir, input, tools)) = fixture() else {
+            return;
+        };
+        let mut settings = ConversionSettings::default();
+        settings.select_output_format(OutputFormat::Wav);
+        let settings = settings_for_interval(&settings, 0.15, 0.45, 0.0, true).unwrap();
+        let stamp = SourceStamp::read(&input).unwrap();
+        let mut player =
+            Playback::start_with_pass(input, tools, stamp, settings, 0.15..0.45, 0.65..1.0, true)
+                .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut heard_tail = false;
+        loop {
+            let position = player.position();
+            heard_tail |= position > 0.7;
+            if heard_tail && (0.15..=0.45).contains(&position) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "cursor={position}");
+            assert!(player.finished().is_none());
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
