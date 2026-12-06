@@ -38,7 +38,7 @@ WebM uses VP9/Opus; AVI uses MPEG-4/MP3; MPEG uses MPEG-2/MP2; WMV uses WMV2/WMA
 
 The editor adds crop, resize, canvas and adjustable JPEG/WebP quality, with preview and the actual prepared byte size. It exports PNG/JPEG/WebP/PDF. JPEG/WebP can search for a quality within a size limit; further downsizing requires explicit permission. An impossible limit prevents saving and makes quick conversion fail without publishing an oversized file.
 
-Images, UTF-8 TXT and typed text can be laid out natively on A4/A5 with custom margins and orientation. This TXT path is enabled by page settings; traditional TXT conversion and other Office documents retain LibreOffice. The editor does not edit the full contents of PDF or Word documents. [Editor and profiles guide](image-editor-profiles.en.md).
+Images, UTF-8 TXT and typed text can be laid out natively on A4/A5 with custom margins and orientation. This TXT path is enabled by page settings; traditional TXT conversion and other Office documents retain LibreOffice. To edit an existing PDF, use the [PDF editor](#pdf-editor). Editing Word documents is unsupported. [Editor and profiles guide](image-editor-profiles.en.md).
 
 ## Native SVG
 
@@ -88,13 +88,27 @@ The default OCR language is `ita+eng`; other installed Tesseract codes can be se
 
 In Explorer, select one or more PDFs and choose **Convert to → Custom settings…**. In the app, use **Edit…** for one file or **Edit PDF…** in Options for a list of PDFs. The editor works on local temporary copies. Configure **Poppler** under conversion engines for visual previews and annotations.
 
+### Edit existing text
+
+Open a page and choose **Edit text**. Search the original text and correct individual fragments in the side panel. **Replace all** matches exact text within each fragment on the current page and is case-sensitive.
+
+Choose **Apply** and check the spacing in the preview. The editor replaces text in its original position without reflowing the paragraph. It may switch to a fallback font if the original font lacks some characters. Scans and unsupported text encodings require OCR or the source document.
+
+### Fill out a form
+
+Open a single PDF with interactive **AcroForm** fields and choose **Fill form**. Search by field name or click a field in the preview to jump to it in the side panel. The **P.** button takes you to the field's page. An asterisk marks required fields.
+
+Enter single-line or multiline text, tick checkboxes and select options in radio groups, drop-down menus and lists. Read-only fields stay locked. Choose **Apply**, then **Save copy…**. The saved fields remain interactive. You can reorder form pages, but you must keep each page exactly once and keep the form separate from other PDFs. For a scanned or static form, use **Text** to write in the blanks.
+
+### Pages and annotations
+
 - Drag thumbnails or use the arrows to reorder pages. The **Pages** menu lets you rotate, duplicate, move or delete pages, insert blank sheets and add page numbers in the current order. Use **Add PDF** or drop additional PDFs to append them.
 - Use **Pages → Extract pages…** to save a selection such as `3, 1-2, 5` in that order. **Page Up/Down** switches pages. Use **−/+** to zoom or click the percentage to fit the page.
-- Add text, ink, highlights, shapes and images. **Select** lets you move, resize, duplicate or delete added items. Existing PDF text stays in the original content. **Crop** changes the visible area and leaves hidden content recoverable. Use a dedicated redaction tool to remove sensitive data.
+- Add text, ink, highlights, shapes and images. **Select** lets you move, resize, duplicate or delete added items. **Crop** changes the visible area and leaves hidden content recoverable. Use a dedicated redaction tool to remove sensitive data.
 - Choose **Sign**, draw in the pad, choose **Place signature** and click the page. You can also import an image such as a transparent PNG. The drawing is reusable within this session. Visual signatures have no digital certificate.
 - **Ctrl+Z** undoes and **Ctrl+Y** redoes. **Save copy…** or **Ctrl+S** requires a new filename. Added items become page content. Added text stays selectable. After reopening the copy, individual items can no longer be moved as they were in the original editing session.
 
-The limit is 10,000 pages. Saving rebuilds the document without outlines, accessibility tags or catalog metadata. The editor rejects protected PDFs, interactive forms and digitally signed documents.
+The limit is 10,000 pages. If you combine PDFs or change which pages are included, the copy loses outlines, accessibility tags and catalog metadata. The editor rejects protected PDFs, XFA forms and digitally signed documents.
 
 ## Compress, split and merge PDFs
 
@@ -104,7 +118,7 @@ To merge compatible files, choose **PDF (Merge)** in the context menu, or **PDF 
 
 Preparation uses temporary PDF copies in a hidden user folder, with no intermediate PDFs in the destination. Originals remain unchanged; saving uses the prepared version of the pages. Page order belongs to a local session separate from the quick queue. Cancellation and closing attempt to remove intermediates; an unexpected shutdown may leave residual files.
 
-Compressing, splitting and merging existing PDFs, and merging native images, do not require external engines. Preparing Office/Excel/CSV/HTML requires LibreOffice; reading HEIC/AVIF requires libheif. Poppler is not needed for merging. Encrypted or signed PDFs are rejected; merging and splitting also reject interactive forms. Page content is preserved, while document bookmarks, accessibility structure/tags and metadata are not transferred. Compression preserves the catalog and forms; it does not remove metadata. Free-form editing of page content is not available.
+Compressing, splitting and merging existing PDFs, and merging native images, do not require external engines. Preparing Office/Excel/CSV/HTML requires LibreOffice; reading HEIC/AVIF requires libheif. Poppler is not needed for merging. Encrypted or signed PDFs are rejected; merging and splitting also reject interactive forms. Page content is preserved, while document bookmarks, accessibility structure/tags and metadata are not transferred. Compression preserves the catalog and forms; it does not remove metadata. To correct text or fill out a form, use the [PDF editor](#pdf-editor).
 
 ## Text from images and PDFs
 

@@ -309,7 +309,7 @@ fn canonical_pdf(input: &Path) -> Result<PathBuf> {
     Ok(input)
 }
 
-fn load(input: &Path) -> Result<(PathBuf, Document, Vec<u8>)> {
+pub(crate) fn load(input: &Path) -> Result<(PathBuf, Document, Vec<u8>)> {
     let input = canonical_pdf(input)?;
     let original =
         fs::read(&input).context(tr("Impossibile leggere il PDF", "Unable to read the PDF"))?;
@@ -402,7 +402,7 @@ fn destination(input: &Path, dir: Option<&Path>) -> Result<PathBuf> {
 
 /// Traverse Kids in declared order rather than sorting object IDs. Materialize
 /// inherited attributes before old page-tree ancestors become unreachable.
-fn pages(document: &Document) -> Result<Vec<Page>> {
+pub(crate) fn pages(document: &Document) -> Result<Vec<Page>> {
     let root = document.catalog()?.get(b"Pages")?.as_reference()?;
     let mut stack = vec![(root, Dictionary::new(), 0usize)];
     let mut seen = BTreeSet::new();

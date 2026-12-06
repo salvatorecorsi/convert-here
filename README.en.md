@@ -36,7 +36,7 @@ The [0.8.1 gallery](docs/store-assets/0.8.1/README.md) contains two new captures
 
 ## Editor and profiles
 
-**New in development** · Choose **Convert to → Custom settings…** for one or more PDFs, or **Edit…** next to a PDF. Reorder, rotate, duplicate, crop, number and extract pages. Add text, highlights, drawings, images and a **visual signature**. Page previews require Poppler. **Save copy…** preserves your originals. [PDF editor guide](docs/conversions.en.md#pdf-editor).
+**New in development** · Choose **Convert to → Custom settings…** for one or more PDFs, or **Edit…** next to a PDF. Use **Edit text** to correct existing text or find and replace words on the current page. Open an interactive form on its own and choose **Fill form**. The fields stay editable in the saved copy. You can also reorder, rotate, duplicate, crop, number and extract pages. Add text, highlights, drawings, images and a **visual signature**. Page previews require Poppler. **Save copy…** preserves your originals. [PDF editor guide](docs/conversions.en.md#pdf-editor).
 
 Open **Edit…** beside an image to crop, resize and create a canvas with a custom background, resolution and position. Export PNG, JPEG, WebP or PDF with a preview and actual byte size: saving writes the same prepared bytes without overwriting existing files. JPEG/WebP offer adjustable quality and a size limit; **300 kB = 300000 bytes**. Further dimension reduction is optional; an impossible limit prevents saving.
 

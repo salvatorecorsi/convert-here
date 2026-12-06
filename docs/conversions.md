@@ -32,7 +32,7 @@ Impostazioni disponibili: preset leggero/bilanciato/alta qualità, bitrate, freq
 
 L'editor aggiunge ritaglio, scala, tela e qualità JPEG/WebP regolabile, con anteprima e peso effettivo dei byte preparati. Esporta PNG/JPEG/WebP/PDF; per JPEG/WebP può cercare una qualità entro il peso massimo, con riduzione ulteriore delle dimensioni solo se autorizzata. Il limite non raggiungibile impedisce il salvataggio e fa fallire la conversione rapida senza produrre un file oltre il limite.
 
-Immagini, TXT UTF-8 e testo digitato possono essere impaginati nativamente su A4/A5 con margini e orientamento. Questo percorso TXT si attiva con le opzioni pagina; il percorso TXT tradizionale e gli altri documenti Office mantengono LibreOffice. L'editor non modifica il contenuto completo di PDF o Word. [Guida editor e profili](image-editor-profiles.md).
+Immagini, TXT UTF-8 e testo digitato possono essere impaginati nativamente su A4/A5 con margini e orientamento. Questo percorso TXT si attiva con le opzioni pagina; il percorso TXT tradizionale e gli altri documenti Office mantengono LibreOffice. Per modificare un PDF esistente usa l'[editor PDF](#editor-pdf). La modifica dei documenti Word non è disponibile. [Guida editor e profili](image-editor-profiles.md).
 
 ## SVG nativo
 
@@ -84,13 +84,27 @@ La lingua predefinita è `ita+eng`; puoi scegliere altri codici Tesseract instal
 
 In Esplora file seleziona uno o più PDF e scegli **Converti in → Impostazioni personalizzate…**. Nell'app usa **Modifica…** per un file o **Modifica PDF…** nelle opzioni per l'intera lista di PDF. L'editor lavora su copie temporanee locali. Per vedere le pagine e aggiungere elementi configura **Poppler** nelle impostazioni dei motori.
 
+### Modificare il testo esistente
+
+Apri la pagina e scegli **Modifica testo**. Cerca nel testo originale e correggi i frammenti nel pannello laterale. **Sostituisci tutti** distingue maiuscole e minuscole e agisce sulle corrispondenze esatte all'interno di ciascun frammento della pagina corrente.
+
+Scegli **Applica** e controlla la spaziatura in anteprima. Il testo viene sostituito nella posizione originale, senza ridisporre il paragrafo. Se nel font mancano alcuni caratteri, l'editor può usare un font alternativo. Le scansioni e il testo con codifiche non supportate richiedono l'OCR o il documento sorgente.
+
+### Compilare un modulo
+
+Apri un solo PDF con campi interattivi **AcroForm** e scegli **Compila modulo**. Cerca un campo per nome oppure fai clic sul campo nell'anteprima per raggiungerlo nel pannello laterale. Il pulsante **Pag.** porta alla pagina del campo. Un asterisco indica i campi obbligatori.
+
+Puoi scrivere su una o più righe, spuntare caselle e scegliere opzioni nei gruppi di pulsanti, nei menu a discesa e negli elenchi. I campi di sola lettura restano bloccati. Scegli **Applica**, poi **Salva copia…**. I campi restano compilabili. Puoi riordinare le pagine del modulo, ma devi conservarle tutte una sola volta e tenere il modulo separato dagli altri PDF. Se il modulo è un'immagine o un foglio senza campi, usa **Testo** per scrivere negli spazi vuoti.
+
+### Pagine e annotazioni
+
 - Trascina le miniature o usa le frecce per riordinare le pagine. **Pagine** permette di ruotare, duplicare, spostare, eliminare, inserire un foglio vuoto e aggiungere numeri nell'ordine corrente. **Aggiungi PDF** o il trascinamento di altri PDF accodano le loro pagine.
 - Con **Pagine → Estrai pagine…** puoi salvare una selezione come `3, 1-2, 5`. La copia rispetta l'ordine richiesto. **PagSu/PagGiù** cambia pagina. I tasti **−/+** regolano lo zoom e un clic sulla percentuale adatta la pagina alla finestra.
-- **Testo**, **Penna**, **Evidenzia**, **Forme** e **Immagine** aggiungono elementi. Usa **Seleziona** per spostarli, ridimensionarli, duplicarli o eliminarli. Il testo già presente nel PDF resta nel contenuto originale. **Ritaglia** cambia l'area visibile e lascia recuperabili le parti nascoste. Per oscurare dati riservati serve una vera cancellazione del contenuto.
+- **Testo**, **Penna**, **Evidenzia**, **Forme** e **Immagine** aggiungono elementi. Usa **Seleziona** per spostarli, ridimensionarli, duplicarli o eliminarli. **Ritaglia** cambia l'area visibile e lascia recuperabili le parti nascoste. Per oscurare dati riservati serve una vera cancellazione del contenuto.
 - Con **Firma** disegna nel riquadro, scegli **Posiziona firma** e fai clic sulla pagina. Puoi anche importare un'immagine, ad esempio un PNG trasparente. Il disegno è riutilizzabile nella sessione. La firma grafica è priva di certificato digitale.
 - **Ctrl+Z** annulla e **Ctrl+Y** ripete. **Salva copia…** o **Ctrl+S** richiede un nome libero. Gli elementi aggiunti diventano contenuto della pagina, il testo aggiunto resta selezionabile. Riaprendo la copia non puoi più spostare i singoli elementi come nella sessione originale.
 
-Il limite è 10.000 pagine. Il salvataggio ricostruisce il documento senza segnalibri, tag di accessibilità e metadati del catalogo. L'editor rifiuta PDF protetti, moduli interattivi e documenti già firmati digitalmente.
+Il limite è 10.000 pagine. Se unisci più PDF o cambi l'insieme delle pagine, la copia perde segnalibri, tag di accessibilità e metadati del catalogo. L'editor rifiuta PDF protetti, moduli XFA e documenti già firmati digitalmente.
 
 ## Comprimi, dividi e unisci PDF
 
@@ -100,7 +114,7 @@ Per unire più file compatibili, scegli **PDF (Merge)** dal menu contestuale opp
 
 La preparazione usa copie PDF temporanee in una cartella utente nascosta, senza PDF intermedi nella destinazione. Gli originali restano invariati; il salvataggio usa la versione preparata delle pagine. L'ordine è una sessione locale separata dalla coda rapida. Annullamento e chiusura eliminano gli intermedi; un arresto improvviso può lasciare residui.
 
-Compressione, divisione e unione di PDF esistenti, e l'unione di immagini native, non richiedono motori esterni. Per preparare Office/Excel/CSV/HTML serve LibreOffice; per leggere HEIC/AVIF serve libheif. Poppler non è necessario per questa unione. I PDF cifrati o firmati vengono rifiutati; unione e divisione rifiutano anche moduli interattivi. I contenuti delle pagine vengono mantenuti, mentre segnalibri, struttura accessibile/tag e metadati del documento non vengono trasferiti. La compressione mantiene il catalogo e i moduli; non è una rimozione dei metadati. Non è disponibile la modifica libera del contenuto delle pagine.
+Compressione, divisione e unione di PDF esistenti, e l'unione di immagini native, non richiedono motori esterni. Per preparare Office/Excel/CSV/HTML serve LibreOffice; per leggere HEIC/AVIF serve libheif. Poppler non è necessario per questa unione. I PDF cifrati o firmati vengono rifiutati; unione e divisione rifiutano anche moduli interattivi. I contenuti delle pagine vengono mantenuti, mentre segnalibri, struttura accessibile/tag e metadati del documento non vengono trasferiti. La compressione mantiene il catalogo e i moduli; non è una rimozione dei metadati. Per correggere il testo o compilare un modulo usa l'[editor PDF](#editor-pdf).
 
 ## Testo da immagini e PDF
 

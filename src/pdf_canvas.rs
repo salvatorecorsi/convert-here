@@ -14,7 +14,7 @@ use the_converter::{
 type Strokes = Vec<Vec<[f32; 2]>>;
 
 #[derive(Clone, Copy)]
-struct View {
+pub(crate) struct View {
     rect: Rect,
     turn: u8,
     scale: f32,
@@ -44,7 +44,7 @@ impl View {
             .to_pos2()
     }
 
-    fn bounds(self, [x, y, w, h]: [f32; 4]) -> Rect {
+    pub(crate) fn bounds(self, [x, y, w, h]: [f32; 4]) -> Rect {
         Rect::from_two_pos(self.screen(pos2(x, y)), self.screen(pos2(x + w, y + h)))
     }
 
@@ -771,8 +771,24 @@ impl Canvas {
         texture: Option<TextureId>,
         center: Pos2,
     ) {
+        self.preview(
+            painter,
+            page,
+            texture,
+            center,
+            82. / page.size[0].max(page.size[1]),
+        );
+    }
+
+    pub(crate) fn preview(
+        &mut self,
+        painter: &Painter,
+        page: &EditPage,
+        texture: Option<TextureId>,
+        center: Pos2,
+        scale: f32,
+    ) -> View {
         let [w, h] = page.size;
-        let scale = 82. / w.max(h);
         let size = if page.rotation % 2 == 1 {
             vec2(h, w)
         } else {
@@ -795,6 +811,7 @@ impl Canvas {
         if let Some(crop) = page.crop {
             shade_crop(&painter, view, crop);
         }
+        view
     }
 
     fn paint_mark(&mut self, painter: &Painter, view: View, mark: &Mark) {

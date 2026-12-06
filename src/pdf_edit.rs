@@ -9,7 +9,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fmt::Write as _,
     path::{Path, PathBuf},
-    sync::{Arc, atomic::AtomicBool},
+    sync::Arc,
 };
 
 #[derive(Clone, Debug)]
@@ -93,6 +93,39 @@ fn bounds(doc: &Document, page: &Dictionary, key: &[u8]) -> Result<[f32; 4]> {
     Ok([x.min(a), y.min(b), x.max(a), y.max(b)])
 }
 
+/// Map an annotation from default user space to visible page points, including
+/// inherited rotation, crop origin and UserUnit. Hidden widgets have no target.
+pub(crate) fn widget_bounds(
+    doc: &Document,
+    page: &Dictionary,
+    widget: &Dictionary,
+) -> Option<[f32; 4]> {
+    let flags = widget
+        .get_deref(b"F", doc)
+        .and_then(Object::as_i64)
+        .unwrap_or(0);
+    if flags & (1 | 2 | 32) != 0 {
+        return None;
+    }
+    let geo = Geometry::read(doc, page).ok()?;
+    let [a, b, c, d, e, f] = geo.matrix;
+    let det = a * d - b * c;
+    let inverse = |x: f32, y: f32| {
+        (
+            (d * (x - e) - c * (y - f)) / det,
+            (a * (y - f) - b * (x - e)) / det,
+        )
+    };
+    let [x, y, u, v] = bounds(doc, widget, b"Rect").ok()?;
+    let (x, y) = inverse(x, y);
+    let (u, v) = inverse(u, v);
+    let left = x.min(u).max(0.);
+    let top = y.min(v).max(0.);
+    let width = x.max(u).min(geo.size[0]) - left;
+    let height = y.max(v).min(geo.size[1]) - top;
+    (width > 0. && height > 0.).then_some([left, top, width, height])
+}
+
 struct Geometry {
     size: [f32; 2],
     turns: u8,
@@ -172,13 +205,65 @@ impl Geometry {
     }
 }
 
-fn read(path: &Path) -> Result<(Document, Vec<pdf_ops::Page>)> {
-    pdf_ops::load_static_pages(path, &AtomicBool::new(false))
+/// Load a document for editing. Merge and split deliberately continue to use
+/// the stricter static-page checks. An AcroForm needs its original catalog.
+fn read(path: &Path) -> Result<(Document, Vec<pdf_ops::Page>, bool)> {
+    let (_, doc, _) = pdf_ops::load(path)?;
+    let pages = pdf_ops::pages(&doc)?;
+    let mut interactive = false;
+    let mut has_tree = false;
+    if doc.catalog()?.has(b"AcroForm") {
+        let form = doc.catalog()?.get_deref(b"AcroForm", &doc)?.as_dict()?;
+        ensure!(
+            !form.has(b"XFA"),
+            tr(
+                "I moduli XFA dinamici non sono supportati. Usa una versione AcroForm.",
+                "Dynamic XFA forms are unsupported. Use an AcroForm version."
+            )
+        );
+        if form.has(b"Fields") {
+            has_tree = true;
+            let fields = form.get_deref(b"Fields", &doc)?.as_array()?;
+            for field in fields {
+                let d = doc.dereference(field)?.1.as_dict()?;
+                ensure!(
+                    d.has(b"FT") || d.has(b"Kids"),
+                    tr(
+                        "Struttura del modulo PDF non valida.",
+                        "Invalid PDF form structure."
+                    )
+                );
+            }
+            interactive = !fields.is_empty();
+        }
+    }
+    for (_, page) in &pages {
+        if let Ok(annotations) = page.get_deref(b"Annots", &doc) {
+            for annotation in annotations.as_array()? {
+                let dict = doc.dereference(annotation)?.1.as_dict()?;
+                if dict
+                    .get(b"Subtype")
+                    .and_then(Object::as_name)
+                    .is_ok_and(|s| s == b"Widget")
+                {
+                    ensure!(
+                        has_tree,
+                        tr(
+                            "Il PDF contiene campi senza un modulo AcroForm valido.",
+                            "The PDF contains widgets without a valid AcroForm tree."
+                        )
+                    );
+                    interactive = true;
+                }
+            }
+        }
+    }
+    Ok((doc, pages, interactive))
 }
 
-pub fn inspect(path: &Path, source: usize) -> Result<Vec<EditPage>> {
-    let (doc, pages) = read(path)?;
-    pages
+pub fn inspect_document(path: &Path, source: usize) -> Result<(Vec<EditPage>, bool)> {
+    let (doc, pages, interactive) = read(path)?;
+    let edits = pages
         .iter()
         .enumerate()
         .map(|(i, (_, page))| {
@@ -190,7 +275,34 @@ pub fn inspect(path: &Path, source: usize) -> Result<Vec<EditPage>> {
                 marks: Vec::new(),
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    Ok((edits, interactive))
+}
+
+pub fn inspect(path: &Path, source: usize) -> Result<Vec<EditPage>> {
+    Ok(inspect_document(path, source)?.0)
+}
+
+/// Apply a set of edits to a private, independently reopenable snapshot.
+/// This is also the input to the renderer, so previews use the actual PDF.
+pub fn revision(
+    path: &Path,
+    change: impl FnOnce(&mut Document) -> Result<()>,
+) -> Result<tempfile::NamedTempFile> {
+    let (mut doc, pages, interactive) = read(path)?;
+    change(&mut doc)?;
+    doc.prune_objects();
+    let mut file = tempfile::Builder::new().suffix(".pdf").tempfile()?;
+    doc.save_to(file.as_file_mut())?;
+    let (_, after, still_interactive) = read(file.path())?;
+    ensure!(
+        pages.len() == after.len() && interactive == still_interactive,
+        tr(
+            "La modifica ha alterato la struttura del PDF. Nessuna modifica applicata.",
+            "The edit changed the PDF structure. No changes were applied."
+        )
+    );
+    Ok(file)
 }
 
 /// A shared font and shared image objects keep duplicated pages inexpensive.
@@ -412,11 +524,12 @@ fn add_overlay(
 
 /// Import each distinct requested page once, dropping links to omitted pages.
 /// Preserve an unedited dictionary for each, so edits to copies never accumulate.
-fn import(
-    doc: &mut Document,
-    sources: &[PathBuf],
-    pages: &[EditPage],
-) -> Result<BTreeMap<(usize, u32), pdf_ops::Page>> {
+struct Imported {
+    originals: BTreeMap<(usize, u32), pdf_ops::Page>,
+    original_order: Option<Vec<ObjectId>>,
+}
+
+fn import(doc: &mut Document, sources: &[PathBuf], pages: &[EditPage]) -> Result<Imported> {
     let mut selection = BTreeMap::<usize, BTreeSet<u32>>::new();
     for (source, number) in pages.iter().filter_map(|page| page.source) {
         selection.entry(source).or_default().insert(number);
@@ -427,7 +540,33 @@ fn import(
         "Invalid PDF page or source",
     );
     for (index, numbers) in selection {
-        let (source, all) = read(sources.get(index).context(missing)?)?;
+        let (source, all, interactive) = read(sources.get(index).context(missing)?)?;
+        // Keeping every page exactly once lets us retain field IDs, widgets,
+        // shared resources and the original document catalog without remapping.
+        if numbers.len() == pages.len()
+            && numbers.len() == all.len()
+            && numbers.iter().copied().eq(1..=all.len() as u32)
+        {
+            let original_order = all.iter().map(|(id, _)| *id).collect();
+            originals.extend(
+                numbers
+                    .into_iter()
+                    .zip(all)
+                    .map(|(n, page)| ((index, n), page)),
+            );
+            *doc = source;
+            return Ok(Imported {
+                originals,
+                original_order: Some(original_order),
+            });
+        }
+        ensure!(
+            !interactive,
+            tr(
+                "Per mantenere compilabile il modulo, conserva tutte le pagine una sola volta e non unire altri PDF.",
+                "To keep the form interactive, include each page exactly once and do not merge other PDFs."
+            )
+        );
         let mut selected = Vec::with_capacity(numbers.len());
         for number in &numbers {
             ensure!(*number != 0, missing);
@@ -447,7 +586,10 @@ fn import(
         doc.max_id = part.max_id;
         doc.objects.extend(part.objects);
     }
-    Ok(originals)
+    Ok(Imported {
+        originals,
+        original_order: None,
+    })
 }
 
 fn duplicate(doc: &mut Document, page: &mut Dictionary) -> Result<ObjectId> {
@@ -474,7 +616,10 @@ fn build(sources: &[PathBuf], pages: &[EditPage]) -> Result<Document> {
         )
     );
     let mut doc = Document::with_version("1.7");
-    let originals = import(&mut doc, sources, pages)?;
+    let Imported {
+        originals,
+        original_order,
+    } = import(&mut doc, sources, pages)?;
     let text = pages
         .iter()
         .flat_map(|p| &p.marks)
@@ -523,7 +668,22 @@ fn build(sources: &[PathBuf], pages: &[EditPage]) -> Result<Document> {
         doc.objects.insert(id, Object::Dictionary(page));
         ids.push(id);
     }
-    pdf_ops::attach_pages(&mut doc, &ids)?;
+    if let Some(order) = original_order {
+        if ids != order {
+            // The page dictionaries already carry their inherited attributes.
+            // Replace only the page tree, keeping the AcroForm and its widgets.
+            let root = doc.add_object(dictionary! {
+                "Type" => "Pages", "Count" => ids.len() as i64,
+                "Kids" => ids.iter().copied().map(Object::Reference).collect::<Vec<_>>()
+            });
+            for id in &ids {
+                doc.get_object_mut(*id)?.as_dict_mut()?.set("Parent", root);
+            }
+            doc.catalog_mut()?.set("Pages", root);
+        }
+    } else {
+        pdf_ops::attach_pages(&mut doc, &ids)?;
+    }
     doc.prune_objects();
     doc.compress();
     Ok(doc)
@@ -690,7 +850,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_bad_edits_signatures_and_forms_without_overwriting() -> Result<()> {
+    fn rejects_bad_edits_signatures_and_malformed_forms_without_overwriting() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let output = dir.path().join("prior.pdf");
         fs::write(&output, b"unchanged")?;
