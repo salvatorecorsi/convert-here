@@ -1396,12 +1396,12 @@ mod model;
 // implementations belong to the application; these fields are never used here.
 #[cfg(test)]
 mod image_edit {
-    #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct ImageEditSettings;
 }
 #[cfg(test)]
 mod page_layout {
-    #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct PageLayoutSettings;
 }
 

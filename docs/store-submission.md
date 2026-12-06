@@ -1,6 +1,10 @@
 # Microsoft Store: stato della submission
 
-## Stato corrente: GitHub 0.8.1 pubblicata / Store 1.0.9.0 in certificazione
+## Preparazione di Convert Here 0.9.0 per lo Store 1.0.10.0
+
+Aggiornamento x64 per la stessa identità di Convert Here. La versione Store 1.0.9.0 è stata verificata su un PC con il pacchetto installato dallo Store. Le [novità](release-notes-0.9.0.md) sono disponibili anche [in inglese](release-notes-0.9.0.en.md). La preparazione locale del pacchetto 1.0.10.0 precede l’invio e la certificazione in Partner Center.
+
+## Storico del 10 novembre 2026 — GitHub 0.8.1 e Store 1.0.9.0
 
 La [release GitHub 0.8.1](https://github.com/salvatorecorsi/convert-here/releases/tag/v0.8.1) è pubblicata il **10 novembre 2026 alle 14:42:06 CET (13:42:06 UTC)**, dal commit pulito **`07fe5f749327b73e93a92d5101d80b9b4f5317cb`**. La versione dell'app è **0.8.1**, quella del pacchetto Store **1.0.9.0**. [Windows checks 42825704990](https://github.com/salvatorecorsi/convert-here/actions/runs/42825704990) è **SUCCESS**, job verify **6 min 31 s**. I quattro asset pubblici sono stati scaricati nuovamente: byte e SHA-256 corrispondono ai locali auditati, ai digest GitHub e al file dei checksum scaricato. Tag e artefatti restano fissati al commit di build.
 

@@ -10,7 +10,7 @@ Developed by **[Salvatore Corsi](https://github.com/salvatorecorsi)**, Convert H
 
 **Convert Here is bilingual, in Italian and English.** Download the installer or portable package and choose a language in **Settings → Language**. See [Languages](#languages).
 
-**0.8.1 is published on GitHub** as of **10 November 2026, 14:42:06 CET (13:42:06 UTC)**, from clean commit `07fe5f749327b73e93a92d5101d80b9b4f5317cb`. [English notes](docs/release-notes-0.8.1.en.md) / [Italian](docs/release-notes-0.8.1.md). **Store 1.0.9.0 is in certification**, Submission 6, with publication as soon as approved. Preceding **1.0.8.0 is published in the Store**; new 1.0.9.0 is not yet declared approved or available. [Store status](docs/store-submission.md).
+**0.9.0 is ready for testing** with PDF editing, local OCR, audio playback and waveform zoom. [Release notes](docs/release-notes-0.9.0.en.md) · [Store 1.0.10.0 preparation](docs/store-submission.md). The latest published GitHub release is [0.8.1](https://github.com/salvatorecorsi/convert-here/releases/tag/v0.8.1).
 
 **New in 0.8.1:** a first-launch engine setup wizard and **Select all** beneath each output category. Choose engines, review sources, sizes and licenses, then download them one at a time. **442 tests**, **13 CLI conversions**, package/source audits and offline checks passed, as did [Windows checks](https://github.com/salvatorecorsi/convert-here/actions/runs/42825704990). WACK and a physical Windows 10 host test are not attested.
 

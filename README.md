@@ -10,7 +10,7 @@ Sviluppato da **[Salvatore Corsi](https://github.com/salvatorecorsi)**, Convert 
 
 **Convert Here è bilingue, in italiano e inglese.** Scarica installer o portable e scegli la lingua in **Impostazioni → Lingua**. Vedi [Lingue](#lingue).
 
-La **0.8.1 è pubblicata su GitHub** dal **10 novembre 2026, 14:42:06 CET (13:42:06 UTC)**, dal commit pulito `07fe5f749327b73e93a92d5101d80b9b4f5317cb`. [Note IT](docs/release-notes-0.8.1.md) / [EN](docs/release-notes-0.8.1.en.md). **Store 1.0.9.0 è in certificazione**, Submission 6, con pubblicazione automatica appena approvato. La precedente **1.0.8.0 è pubblicata nello Store**; la nuova 1.0.9.0 non è ancora dichiarata approvata o disponibile. [Stato Store](docs/store-submission.md).
+**La 0.9.0 è pronta per i test** con editor PDF, OCR locale, anteprima audio e zoom sulla traccia. [Note di versione](docs/release-notes-0.9.0.md) · [Preparazione Store 1.0.10.0](docs/store-submission.md). L’ultima versione pubblicata su GitHub è la [0.8.1](https://github.com/salvatorecorsi/convert-here/releases/tag/v0.8.1).
 
 **Novità della 0.8.1:** configurazione guidata dei motori al primo avvio e **Seleziona tutti** in fondo a ogni categoria. Scegli i motori, controlla fonti, dimensioni e licenze, poi scaricali uno alla volta. **442 test**, **13 conversioni CLI**, audit dei pacchetti e dei sorgenti e controlli offline passati, insieme ai [Windows checks](https://github.com/salvatorecorsi/convert-here/actions/runs/42825704990). WACK e prova su host Windows 10 reale non sono attestati.
 

@@ -1,8 +1,8 @@
 # Convert Here — informativa sulla privacy / privacy statement
 
-Informativa aggiornata al **10 novembre 2026**. Descrive conversione, OCR, trascrizione locale e installazione facoltativa dei motori di Convert Here. Per versioni e disponibilità, consulta lo [stato delle pubblicazioni](store-submission.md).
+Informativa aggiornata al **6 dicembre 2026**. Descrive conversione, OCR, trascrizione locale e installazione facoltativa dei motori di Convert Here. Per versioni e disponibilità, consulta lo [stato delle pubblicazioni](store-submission.md).
 
-Updated **10 November 2026**. Covers conversion, OCR, local speech transcription and optional engine installation in Convert Here. See the [publication record](store-submission.md) for versions and availability.
+Updated **6 December 2026**. Covers conversion, OCR, local speech transcription and optional engine installation in Convert Here. See the [publication record](store-submission.md) for versions and availability.
 
 | Dato | Valore |
 | --- | --- |
@@ -44,7 +44,9 @@ I profili possono inoltre conservare filtri sulle estensioni in ingresso, limiti
 
 Nell'editor, immagine di lavoro, testo digitato e anteprime codificate sono mantenuti in memoria durante la sessione e non sono salvati automaticamente nelle preferenze o nei profili. Il risultato viene scritto con Salva con nome. PNG, JPEG, WebP e l'impaginazione nativa A4/A5 sono elaborati localmente; il codec WebP integrato non carica immagini su un servizio remoto. Per i formati che richiedono libheif possono essere usati i temporanei del decoder descritti sotto. La cronologia conserva esiti e percorsi, senza le immagini di lavoro o il testo integrale digitato.
 
-Nell'editor audio/video, FFmpeg/ffprobe leggono la sorgente per durata, forma d'onda e fotogrammi. La forma d'onda e le anteprime visualizzate restano in memoria; i fotogrammi possono passare da PNG in una cartella temporanea privata, rimossa dopo la preparazione o l'annullamento. Il salvataggio converte il segmento scelto in un nuovo file; applicare le impostazioni o salvare un profilo non salva automaticamente il contenuto multimediale. La cronologia non aggiunge il contenuto audio/video o la trascrizione completa ai record.
+L’editor PDF usa copie temporanee locali del documento e immagini delle pagine per l’anteprima e l’OCR. Possono contenere testo, dati dei moduli e firme disegnate. Un arresto improvviso può lasciare file temporanei sul dispositivo. Le correzioni OCR coprono l’immagine originale e non eliminano in modo sicuro i dati sottostanti.
+
+L’anteprima audio usa un buffer in memoria per la riproduzione locale. Nell'editor audio/video, FFmpeg/ffprobe leggono la sorgente per durata, forma d'onda e fotogrammi. La forma d'onda e le anteprime visualizzate restano in memoria; i fotogrammi possono passare da PNG in una cartella temporanea privata, rimossa dopo la preparazione o l'annullamento. Il salvataggio converte il segmento scelto in un nuovo file; applicare le impostazioni o salvare un profilo non salva automaticamente il contenuto multimediale. La cronologia non aggiunge il contenuto audio/video o la trascrizione completa ai record.
 
 La cronologia GUI salva in `history.json`, accanto alle preferenze, fino a 300 tentativi conclusi di conversione, editor e PDF Merge entro un limite di 1 MiB. I record possono contenere date, stato, operazione, impostazioni, percorsi delle sorgenti e dei risultati ed errori, inclusa la diagnostica dei motori. La scrittura avviene in background; un file illeggibile viene conservato e segnalato. Questa cronologia locale è distinta dai record della coda rapida e dalla loro pulizia temporale descritta sotto.
 
@@ -101,7 +103,9 @@ Profiles can also store input-extension filters, size and duration limits, trimm
 
 In the editor, the working image, typed text and encoded previews remain in memory during the session and are not automatically written to preferences or profiles. Save as writes the requested output. PNG, JPEG, WebP and native A4/A5 layout are processed locally; the built-in WebP codec does not upload images to a remote service. Formats that need libheif may use the decoder temporary files described below. History stores outcomes and paths, not working images or the complete typed text.
 
-In the audio/video editor, FFmpeg/ffprobe read the source for duration, waveform and frames. The waveform and displayed previews remain in memory; frames may pass through PNG files in a private temporary folder removed after preparation or cancellation. Saving converts the selected segment into a new file; applying settings or saving a profile does not automatically save media content. History does not add audio/video content or the full transcript to its records.
+The PDF editor uses local temporary copies of the document and page images for previews and OCR. These may contain text, form data and drawn signatures. An unexpected shutdown can leave temporary files on the device. OCR corrections cover the original image and do not securely remove the underlying data.
+
+Audio preview uses an in-memory buffer for local playback. In the audio/video editor, FFmpeg/ffprobe read the source for duration, waveform and frames. The waveform and displayed previews remain in memory; frames may pass through PNG files in a private temporary folder removed after preparation or cancellation. Saving converts the selected segment into a new file; applying settings or saving a profile does not automatically save media content. History does not add audio/video content or the full transcript to its records.
 
 GUI history stores up to 300 completed conversion, editor and PDF Merge attempts in `history.json` beside preferences, within a 1 MiB limit. Records may include dates, status, operation, settings, source and result paths, and errors including engine diagnostics. Writes run in the background; an unreadable history file is retained and reported. This local history is separate from quick-queue records and their time-based cleanup described below.
 

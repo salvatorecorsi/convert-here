@@ -194,7 +194,7 @@ $report = [ordered]@{
     Package = $fileName; PackageSHA256 = $packageHash; Signed = $false; FullPackage = $true; ExternalContent = $false
     ApplicationCount = 1; ConsoleCliBundled = $false; EnginesBundled = $false; NativeRuntimeInstallerBundled = $true; RuntimeDownloadScriptBundled = $false; CertificateStoreChanged = $false; PackageInstalled = $false
     MakeAppxValidation = 'Passed (no /nv)'; WindowsAppCertificationKit = 'Not run'; PartnerCenterUpload = 'Not performed'
-    RunFullTrustJustification = 'Local Win32 file conversions, user-confirmed native acquisition of pinned FFmpeg/Poppler tools in user data, user-selected tools and File Explorer integration. No elevation requested.'
+    RunFullTrustJustification = 'Win32 desktop app for local file conversion, editing and File Explorer integration. Runs local tools for media, PDF, OCR, speech and image processing. Optional engines are installed in user data after confirmation and SHA-256 verification. No elevation requested.'
     DependencyNoticeRecords = $components.Count; ImportedLibraries = $imports; Payload = $payload
 }
 $reportPath = Join-Path $runDirectory 'submission-report.json'
