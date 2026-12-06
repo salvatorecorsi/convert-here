@@ -42,11 +42,13 @@ Sono accettati SVG UTF-8 non compressi fino a **4 MiB**, con un'immagine di mass
 
 ## Editor audio/video
 
-Apri **Modifica…** accanto al file. La timeline mostra la forma d'onda e, per i video, una striscia di fotogrammi della sorgente. Le anteprime precedono gli effetti; su file lunghi o non decodificabili possono non essere disponibili, lasciando utilizzabili i tempi numerici.
+Apri **Modifica…** accanto al file. La timeline mostra la forma d'onda e, per i video, una striscia di fotogrammi della sorgente. Forma d'onda e fotogrammi precedono gli effetti. Su file lunghi o non decodificabili possono non essere disponibili, lasciando utilizzabili i tempi numerici.
 
 Trascina inizio/fine oppure usa **←/→** sulla timeline per passi di 0,1 secondi; **Spazio** cambia maniglia, **Maiusc** usa passi di un secondo e **Alt** di 0,01 secondi. **Home/Fine** porta il bordo al limite. Puoi anche inserire i secondi nei controlli. Il gain va da **−60 a +20 dB**, con muto opzionale: è un moltiplicatore di volume, non un limiter, e valori positivi possono saturare il segnale; se la normalizzazione è attiva, viene applicato dopo di essa.
 
-**Salva con nome…** converte il solo file aperto, conserva gli originali e non sovrascrive una destinazione esistente. **Usa queste impostazioni** applica i parametri alle impostazioni attive; il salvataggio di un profilo conserva taglio, gain e opzioni. Non sono presenti riproduzione o montaggio multitraccia.
+**Salva con nome…** converte il solo file aperto, conserva gli originali e non sovrascrive una destinazione esistente. **Usa queste impostazioni** applica i parametri alle impostazioni attive; il salvataggio di un profilo conserva taglio, gain e opzioni.
+
+Con FFmpeg su Windows, **Riproduci** avvia l'ascolto della selezione e **Pausa** mantiene la posizione. Sposta il cursore di ascolto senza toccare i bordi o premi **Torna all’inizio**. Attiva **Loop selezione** per ripetere il tratto mentre regoli il taglio. Se sposti un bordo durante l'ascolto, l'anteprima riparte dal nuovo inizio. Rispetta il limite di durata e applica gain, muto e filtri audio compatibili. Con uscita TXT ascolti la sorgente tagliata. La riproduzione usa PCM stereo a 48 kHz, quindi la compressione finale del codec può suonare diversamente. I tratti fino a 60 secondi si ripetono dalla memoria. Su intervalli più lunghi può esserci una breve pausa tra due passaggi.
 
 ## Trascrizione locale audio/video → TXT
 
@@ -77,6 +79,18 @@ Per un'immagine scegli **TXT · OCR locale**. Per un PDF scegli TXT, Word DOCX o
 La versione 0.8.0 aggiunge **Installa Tesseract** con i modelli italiano/inglese già compresi nel download; non occorre un setup manuale. Le altre lingue restano configurabili con i rispettivi modelli locali.
 
 La lingua predefinita è `ita+eng`; puoi scegliere altri codici Tesseract installati. I DPI PDF determinano la risoluzione delle pagine da riconoscere: 300 DPI è un punto di partenza utile. Le immagini vengono orientate secondo EXIF e la trasparenza viene composta su bianco. Il riconoscimento e il testo restano sul PC. Il riconoscimento può sbagliare e va riletto; non ricostruisce l'impaginazione e non aggiunge uno strato ricercabile al PDF originale. Se non viene riconosciuto testo, l'app segnala l'errore senza creare un risultato vuoto.
+
+## Editor PDF
+
+In Esplora file seleziona uno o più PDF e scegli **Converti in → Impostazioni personalizzate…**. Nell'app usa **Modifica…** per un file o **Modifica PDF…** nelle opzioni per l'intera lista di PDF. L'editor lavora su copie temporanee locali. Per vedere le pagine e aggiungere elementi configura **Poppler** nelle impostazioni dei motori.
+
+- Trascina le miniature o usa le frecce per riordinare le pagine. **Pagine** permette di ruotare, duplicare, spostare, eliminare, inserire un foglio vuoto e aggiungere numeri nell'ordine corrente. **Aggiungi PDF** o il trascinamento di altri PDF accodano le loro pagine.
+- Con **Pagine → Estrai pagine…** puoi salvare una selezione come `3, 1-2, 5`. La copia rispetta l'ordine richiesto. **PagSu/PagGiù** cambia pagina. I tasti **−/+** regolano lo zoom e un clic sulla percentuale adatta la pagina alla finestra.
+- **Testo**, **Penna**, **Evidenzia**, **Forme** e **Immagine** aggiungono elementi. Usa **Seleziona** per spostarli, ridimensionarli, duplicarli o eliminarli. Il testo già presente nel PDF resta nel contenuto originale. **Ritaglia** cambia l'area visibile e lascia recuperabili le parti nascoste. Per oscurare dati riservati serve una vera cancellazione del contenuto.
+- Con **Firma** disegna nel riquadro, scegli **Posiziona firma** e fai clic sulla pagina. Puoi anche importare un'immagine, ad esempio un PNG trasparente. Il disegno è riutilizzabile nella sessione. La firma grafica è priva di certificato digitale.
+- **Ctrl+Z** annulla e **Ctrl+Y** ripete. **Salva copia…** o **Ctrl+S** richiede un nome libero. Gli elementi aggiunti diventano contenuto della pagina, il testo aggiunto resta selezionabile. Riaprendo la copia non puoi più spostare i singoli elementi come nella sessione originale.
+
+Il limite è 10.000 pagine. Il salvataggio ricostruisce il documento senza segnalibri, tag di accessibilità e metadati del catalogo. L'editor rifiuta PDF protetti, moduli interattivi e documenti già firmati digitalmente.
 
 ## Comprimi, dividi e unisci PDF
 

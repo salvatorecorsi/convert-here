@@ -1472,7 +1472,7 @@ fn video_filters(settings: &ConversionSettings) -> Option<String> {
     Some(filters.join(","))
 }
 
-fn audio_filters(settings: &ConversionSettings) -> Option<String> {
+pub(crate) fn audio_filters(settings: &ConversionSettings) -> Option<String> {
     let options = &settings.media_options;
     if !options.keys().any(|key| {
         matches!(

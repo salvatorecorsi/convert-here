@@ -39,7 +39,8 @@ use the_converter::{
 const PREFERENCES_SAVE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
 
 fn editable(path: &Path) -> bool {
-    image_editor::editable(path)
+    MediaKind::from_path(path) == MediaKind::Pdf
+        || image_editor::editable(path)
         || matches!(
             MediaKind::from_path(path),
             MediaKind::Audio | MediaKind::Video
@@ -95,7 +96,14 @@ fn launch_mode(
             }
             if custom {
                 app.advanced = true;
-                if app.items.len() == 1 && editable(&app.items[0].path) {
+                if app.items.len() > 1
+                    && app
+                        .items
+                        .iter()
+                        .all(|i| MediaKind::from_path(&i.path) == MediaKind::Pdf)
+                {
+                    app.open_pdf_editor(app.items.iter().map(|i| i.path.clone()).collect());
+                } else if app.items.len() == 1 && editable(&app.items[0].path) {
                     app.open_editor(Some(app.items[0].path.clone()), None);
                 }
             }
@@ -334,6 +342,7 @@ enum MainView {
 }
 
 pub struct ConverterApp {
+    pdf_editor: Option<crate::pdf_editor::PdfEditor>,
     pdf_merge: Option<crate::pdf_merge_app::PdfMergeApp>,
     image_editor: Option<ImageEditor>,
     media_editor: Option<MediaEditor>,
@@ -399,6 +408,7 @@ impl ConverterApp {
             Err(error) => (None, Some(format!("{error:#}"))),
         };
         let mut app = Self {
+            pdf_editor: None,
             pdf_merge: None,
             image_editor: None,
             media_editor: None,
@@ -628,7 +638,8 @@ impl ConverterApp {
                 .items
                 .iter()
                 .find(|item| {
-                    editable(&item.path)
+                    MediaKind::from_path(&item.path) != MediaKind::Pdf
+                        && editable(&item.path)
                         && profile.validate_for_inputs([item.path.as_path()]).is_ok()
                 })
                 .map(|item| item.path.clone());
@@ -636,8 +647,24 @@ impl ConverterApp {
         }
     }
 
+    fn open_pdf_editor(&mut self, files: Vec<PathBuf>) {
+        if !self.running {
+            self.pdf_editor = Some(crate::pdf_editor::PdfEditor::new(
+                files,
+                self.tools.pdftoppm.clone(),
+                self.saved.settings.output_dir.clone(),
+            ));
+        }
+    }
+
     fn open_editor(&mut self, input: Option<PathBuf>, profile: Option<ConversionProfile>) {
         if self.running {
+            return;
+        }
+        if let Some(path) = &input
+            && MediaKind::from_path(path) == MediaKind::Pdf
+        {
+            self.open_pdf_editor(vec![path.clone()]);
             return;
         }
         let editing_profile = profile.is_some();
@@ -1528,13 +1555,22 @@ impl ConverterApp {
             .map(|item| item.path.clone())
             && ui
                 .button(match MediaKind::from_path(&path) {
+                    MediaKind::Pdf => tr("Modifica PDF…", "Edit PDF…"),
                     MediaKind::Image => tr("Modifica immagine…", "Edit image…"),
                     MediaKind::Audio | MediaKind::Video => tr("Taglia / guadagno…", "Trim / gain…"),
                     _ => tr("Impagina testo…", "Lay out text…"),
                 })
                 .clicked()
         {
-            self.open_editor(Some(path), None);
+            if self
+                .items
+                .iter()
+                .all(|i| MediaKind::from_path(&i.path) == MediaKind::Pdf)
+            {
+                self.open_pdf_editor(self.items.iter().map(|i| i.path.clone()).collect());
+            } else {
+                self.open_editor(Some(path), None);
+            }
         }
         ui.add_space(8.0);
         let formats = self.common_formats();
@@ -2867,6 +2903,19 @@ impl eframe::App for ConverterApp {
                 .into(),
                 false,
             ));
+        }
+        if let Some(editor) = &mut self.pdf_editor {
+            match editor.show(ctx) {
+                crate::pdf_editor::Action::Stay => {}
+                action => {
+                    self.pdf_editor = None;
+                    if matches!(action, crate::pdf_editor::Action::Engines) {
+                        self.view = MainView::Settings;
+                    }
+                    ctx.request_repaint();
+                }
+            }
+            return;
         }
         if let Some(editor) = &mut self.image_editor {
             let action = editor.show(ctx);

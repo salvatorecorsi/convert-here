@@ -1355,7 +1355,7 @@ fn save_preview(
     image_edit::save_bytes(input, output, preview.bytes(), cancel)
 }
 
-fn record_editor_history(
+pub(crate) fn record_editor_history(
     history: Option<PathBuf>,
     input: PathBuf,
     format: OutputFormat,

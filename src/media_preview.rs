@@ -1,4 +1,9 @@
 //! Bounded, cancellable source overviews for the single-track media editor.
+#[cfg(windows)]
+mod playback;
+#[cfg(windows)]
+pub use playback::Playback;
+
 use crate::{
     engine::{Progress, cancelled, run_pdf_probe},
     i18n::tr,

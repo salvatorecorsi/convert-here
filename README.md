@@ -36,6 +36,8 @@ La [galleria 0.8.1](docs/store-assets/0.8.1/README.md) comprende due nuove cattu
 
 ## Editor e profili
 
+**Novità nel codice di sviluppo** · Apri **Converti in → Impostazioni personalizzate…** su uno o più PDF, oppure **Modifica…** sulla riga di un PDF. Puoi riordinare, ruotare, duplicare, ritagliare, numerare ed estrarre pagine, aggiungere testo, evidenziature, disegni, immagini e una **firma grafica**. L'anteprima richiede Poppler. **Salva copia…** conserva gli originali. [Guida all'editor PDF](docs/conversions.md#editor-pdf).
+
 Apri **Modifica…** dalla riga di un'immagine per ritagliare, ridimensionare e creare una tela con sfondo, risoluzione e posizione scelti. Esporta PNG, JPEG, WebP o PDF con anteprima e peso effettivo: il salvataggio scrive gli stessi byte preparati, senza sovrascrivere file esistenti. JPEG/WebP hanno qualità regolabile e un peso massimo; **300 kB = 300000 byte**. La riduzione ulteriore delle dimensioni è facoltativa; un limite impossibile impedisce il salvataggio.
 
 Impagina immagini, testo scritto in **Nuovo foglio…** o TXT UTF-8 su **A4/A5**, senza motori esterni. Nella scheda **Profili** crea, modifica, duplica, rinomina o elimina fino a **32 ricette**, di cui **8 nel menu Converti in**. Scegli gli ingressi ammessi per ogni profilo, la cartella di uscita e il predefinito; importa ed esporta ricette JSON senza includere immagini o testo di prova. I profili **PDF Merge** aprono l'ordinamento delle pagine con le opzioni salvate e richiedono almeno due file. [Guida editor e profili](docs/image-editor-profiles.md).
@@ -51,7 +53,7 @@ La distribuzione GitHub richiede **Windows 10 build 19041 o successivo, x64**. D
 
 Puoi verificare i pacchetti con `SHA256SUMS.txt` nella stessa release. I nomi tecnici degli eseguibili restano `the-converter.exe` e `the-converter-cli.exe`; alcune release precedenti mostrano il nome The Converter.
 
-**Immagini native, immagini in PDF e operazioni sui PDF esistenti funzionano subito.** Per le altre conversioni configura i [motori opzionali](#motori-opzionali): il setup non li include e non li scarica. L'app non richiede Python, Node o Rust per essere eseguita.
+**Immagini native, immagini in PDF, compressione, divisione e unione dei PDF funzionano subito.** Per le altre conversioni configura i [motori opzionali](#motori-opzionali): il setup non li include e non li scarica. L'app non richiede Python, Node o Rust per essere eseguita.
 
 Al primo avvio normale della finestra principale compare la **configurazione guidata dei motori**. I motori mancanti sono preselezionati; controlla la scelta e conferma il download. I motori vengono installati **uno alla volta**. **Salta** prosegue senza installare; puoi riaprire la procedura da **Impostazioni → Motori → Configurazione guidata**. LibreOffice resta un’installazione separata.
 
@@ -137,7 +139,7 @@ Il testo riconosciuto resta sul PC. Rileggilo per correggere eventuali errori: l
 
 ### Timeline audio/video e trascrizione
 
-**Modifica…** accanto a un audio o video apre una traccia singola con forma d'onda e striscia di fotogrammi della sorgente. Trascina le maniglie di inizio/fine oppure usa i tempi numerici e la tastiera; regola il gain da **−60 a +20 dB** o il muto. **Salva con nome…** converte soltanto quel file in una nuova destinazione; **Usa queste impostazioni** riporta taglio e opzioni alle impostazioni attive. Puoi salvare la ricetta in un profilo. Le anteprime sono della sorgente, prima degli effetti; l'editor non offre riproduzione o montaggio multitraccia.
+**Modifica…** accanto a un audio o video apre una traccia singola con forma d'onda e striscia di fotogrammi della sorgente. Trascina le maniglie di inizio/fine oppure usa i tempi numerici e la tastiera; regola il gain da **−60 a +20 dB** o il muto. **Salva con nome…** converte soltanto quel file in una nuova destinazione; **Usa queste impostazioni** riporta taglio e opzioni alle impostazioni attive. Puoi salvare la ricetta in un profilo. La forma d'onda e i fotogrammi mostrano la sorgente. Nella versione di sviluppo, **Riproduci**, **Pausa** e **Loop selezione** permettono di ascoltare il taglio e le regolazioni audio su Windows con FFmpeg. Il cursore di ascolto si sposta senza alterare i bordi del taglio.
 
 Per trascrivere, abilita **TXT** in **Impostazioni → Formati di uscita → Raw**, quindi scegli TXT per un audio/video. Servono **FFmpeg e Whisper + Tiny multilingual**, scaricabili su richiesta; non occorrono account, chiavi API o servizi cloud. Nell'editor TXT si applicano soltanto il taglio e le opzioni di riconoscimento, senza gain o parametri encoder. La lingua predefinita è automatica; puoi scegliere italiano, inglese o un codice Whisper supportato e impostare i thread. I profili conservano questi parametri, senza il contenuto della registrazione o della trascrizione.
 

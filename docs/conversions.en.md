@@ -50,7 +50,9 @@ Input must be uncompressed UTF-8 SVG, at most **4 MiB**. Raster dimensions are l
 
 Choose **Edit…** beside an audio or video file. A single timeline shows the source waveform and, for video, a strip of source frames when previews are available. Drag the in/out handles or enter seconds. With the timeline focused, **Space** selects a handle, **←/→** moves it by 0.1 seconds, **Shift** uses 1-second steps, **Alt** uses 0.01-second steps, and **Home/End** moves it to a boundary. Long or unsupported sources can lack a preview while numeric trimming remains available.
 
-Gain ranges from **−60 to +20 dB**, with mute. This is a simple volume adjustment, not a limiter; positive gain can clip. If normalization is enabled, gain is applied afterwards. **Save as…** converts the selected interval to one new file without overwriting an existing file. **Use these settings** updates the active conversion settings without automatically saving an output; **Save profile…** stores the recipe. There is no playback or multitrack editing.
+Gain ranges from **−60 to +20 dB**, with mute. This is a simple volume adjustment, not a limiter; positive gain can clip. If normalization is enabled, gain is applied afterwards. **Save as…** converts the selected interval to one new file without overwriting an existing file. **Use these settings** updates the active conversion settings without automatically saving an output; **Save profile…** stores the recipe.
+
+With FFmpeg on Windows, **Play** starts previewing your selection. **Pause** keeps your position. Seek within the selection or use **Back to start**. Enable **Loop selection** to hear the cut repeatedly. Moving a trim handle during playback restarts the preview at the new beginning. Preview respects the duration limit, gain, mute and compatible audio filters. TXT output previews the trimmed source. Preview uses 48 kHz stereo PCM, so final codec compression can sound different. Selections up to 60 seconds loop from memory. Longer intervals may have a brief gap between passes.
 
 ## Local audio/video → TXT transcription
 
@@ -81,6 +83,18 @@ For an image, choose **TXT · Local OCR**. For a PDF, select TXT, Word DOCX or H
 Version 0.8.0 also offers a single-click portable **Tesseract 5.5.4 + Italian/English models** download in Settings. It uses MSYS2 packages, without a system installer or administrator permissions. Other OCR languages still require their own installed models.
 
 The default OCR language is `ita+eng`; other installed Tesseract codes can be selected. This does not change the interface language. PDF DPI sets the resolution of pages sent for recognition; 300 DPI is a useful starting point. Images are oriented using EXIF and transparency is composited on white. Recognition and the resulting text stay on your PC. Review the result for errors: OCR does not reconstruct layout or add a searchable layer to the original PDF. If no text is recognized, the app reports an error rather than creating an empty result.
+
+## PDF editor
+
+In Explorer, select one or more PDFs and choose **Convert to → Custom settings…**. In the app, use **Edit…** for one file or **Edit PDF…** in Options for a list of PDFs. The editor works on local temporary copies. Configure **Poppler** under conversion engines for visual previews and annotations.
+
+- Drag thumbnails or use the arrows to reorder pages. The **Pages** menu lets you rotate, duplicate, move or delete pages, insert blank sheets and add page numbers in the current order. Use **Add PDF** or drop additional PDFs to append them.
+- Use **Pages → Extract pages…** to save a selection such as `3, 1-2, 5` in that order. **Page Up/Down** switches pages. Use **−/+** to zoom or click the percentage to fit the page.
+- Add text, ink, highlights, shapes and images. **Select** lets you move, resize, duplicate or delete added items. Existing PDF text stays in the original content. **Crop** changes the visible area and leaves hidden content recoverable. Use a dedicated redaction tool to remove sensitive data.
+- Choose **Sign**, draw in the pad, choose **Place signature** and click the page. You can also import an image such as a transparent PNG. The drawing is reusable within this session. Visual signatures have no digital certificate.
+- **Ctrl+Z** undoes and **Ctrl+Y** redoes. **Save copy…** or **Ctrl+S** requires a new filename. Added items become page content. Added text stays selectable. After reopening the copy, individual items can no longer be moved as they were in the original editing session.
+
+The limit is 10,000 pages. Saving rebuilds the document without outlines, accessibility tags or catalog metadata. The editor rejects protected PDFs, interactive forms and digitally signed documents.
 
 ## Compress, split and merge PDFs
 

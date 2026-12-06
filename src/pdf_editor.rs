@@ -1,0 +1,1157 @@
+//! Session-local PDF editor. History shares unchanged pages and original
+//! snapshots. Only explicit Save/Extract actions publish a document.
+use crate::{
+    pdf_canvas::Canvas,
+    theme::{self, FluentIcon},
+};
+use anyhow::{Context, Result, ensure};
+use eframe::egui::{self, Color32, Key, RichText};
+use std::{
+    collections::{HashMap, VecDeque},
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
+};
+use the_converter::{
+    i18n::tr,
+    model::OutputFormat,
+    pdf_edit::{self, EditPage, Mark, MarkKind},
+    pdf_preview, platform, trf,
+};
+
+const MAX_PAGES: usize = 10_000;
+const HISTORY: usize = 50;
+const FULL: u32 = 2048;
+const THUMB: u32 = 160;
+type SourcePage = (usize, u32);
+type KeyPage = (SourcePage, u32);
+
+#[derive(Clone)]
+struct Source {
+    original: PathBuf,
+    snapshot: Arc<tempfile::NamedTempFile>,
+}
+
+#[derive(Clone, Default)]
+struct Book {
+    pages: Vec<Arc<EditPage>>,
+    current: usize,
+    version: u64,
+}
+
+#[derive(Default)]
+struct Session {
+    book: Book,
+    undo: VecDeque<Book>,
+    redo: Vec<Book>,
+    revision: u64,
+    saved: u64,
+    dragging: bool,
+}
+
+impl Session {
+    fn checkpoint(&mut self, dragging: bool) {
+        if !dragging || !self.dragging {
+            if self.undo.len() == HISTORY {
+                self.undo.pop_front();
+            }
+            self.undo.push_back(self.book.clone());
+        }
+        self.dragging = dragging;
+        self.redo.clear();
+        self.revision += 1;
+        self.book.version = self.revision;
+    }
+
+    fn restore(&mut self, redo: bool) {
+        self.dragging = false;
+        if redo {
+            if let Some(next) = self.redo.pop() {
+                self.undo.push_back(std::mem::replace(&mut self.book, next));
+            }
+        } else if let Some(prev) = self.undo.pop_back() {
+            self.redo.push(std::mem::replace(&mut self.book, prev));
+        }
+    }
+
+    fn move_to(&mut self, to: usize) {
+        if to == self.book.current || to >= self.book.pages.len() {
+            return;
+        }
+        self.checkpoint(false);
+        let page = self.book.pages.remove(self.book.current);
+        self.book.pages.insert(to, page);
+        self.book.current = to;
+    }
+
+    fn insert(&mut self, page: Arc<EditPage>) {
+        self.checkpoint(false);
+        self.book.current += 1;
+        self.book.pages.insert(self.book.current, page);
+    }
+
+    fn remove(&mut self) {
+        if self.book.pages.len() < 2 {
+            return;
+        }
+        self.checkpoint(false);
+        self.book.pages.remove(self.book.current);
+        self.book.current = self.book.current.min(self.book.pages.len() - 1);
+    }
+
+    fn number_pages(&mut self) {
+        self.checkpoint(false);
+        let total = self.book.pages.len();
+        for (index, page) in self.book.pages.iter_mut().enumerate() {
+            let p = Arc::make_mut(page);
+            let [x, y, w, h] = p.crop.unwrap_or([0., 0., p.size[0], p.size[1]]);
+            let text = format!("{} / {total}", index + 1);
+            let size = 11.0_f32.min(h / 4.).min(w / 12.);
+            let width = pdf_edit::text_width(&text, size);
+            p.marks.push(Mark {
+                rect: [x + (w - width) / 2., y + h - size * 2., width, 1.2 * size],
+                kind: MarkKind::Text { text, size },
+                color: [50, 50, 50],
+                width: 1.,
+            });
+        }
+    }
+}
+
+struct Import {
+    sources: Vec<Source>,
+    pages: Vec<Arc<EditPage>>,
+}
+
+fn prepare(paths: Vec<PathBuf>, offset: usize, remaining: usize) -> Result<Import> {
+    let mut import = Import {
+        sources: vec![],
+        pages: vec![],
+    };
+    ensure!(
+        paths.len() <= remaining,
+        tr("Troppe pagine", "Too many pages")
+    );
+    for original in paths {
+        ensure!(
+            original.is_file(),
+            tr("File PDF non valido", "Invalid PDF file")
+        );
+        let mut file = std::fs::File::open(&original)?;
+        let mut snapshot = tempfile::Builder::new().suffix(".pdf").tempfile()?;
+        std::io::copy(&mut file, snapshot.as_file_mut())?;
+        let pages = pdf_edit::inspect(snapshot.path(), offset + import.sources.len())
+            .with_context(|| platform::display_path(&original))?;
+        ensure!(
+            !pages.is_empty() && pages.len() + import.pages.len() <= remaining,
+            tr(
+                "Il documento deve contenere da 1 a 10.000 pagine",
+                "The document must contain 1 to 10,000 pages"
+            )
+        );
+        import.pages.extend(pages.into_iter().map(Arc::new));
+        import.sources.push(Source {
+            original,
+            snapshot: Arc::new(snapshot),
+        });
+    }
+    Ok(import)
+}
+
+fn page_range(input: &str, count: usize) -> Option<Vec<usize>> {
+    let mut pages = Vec::new();
+    for range in input.split(',') {
+        let (a, b) = range.split_once('-').unwrap_or((range, range));
+        let first = a.trim().parse::<usize>().ok()?;
+        let last = b.trim().parse::<usize>().ok()?;
+        if first == 0 || first > last || last > count || pages.len() + last - first + 1 > MAX_PAGES
+        {
+            return None;
+        }
+        pages.extend(first - 1..last);
+    }
+    Some(pages)
+}
+
+type Task<T> = mpsc::Receiver<Result<T, String>>;
+fn task<T: Send + 'static>(job: impl FnOnce() -> Result<T> + Send + 'static) -> Task<T> {
+    let (tx, rx) = mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("pdf-editor".into())
+        .spawn(move || {
+            let _ = tx.send(job().map_err(|e| format!("{e:#}")));
+        });
+    rx
+}
+fn poll<T>(rx: &Task<T>) -> Option<Result<T, String>> {
+    match rx.try_recv() {
+        Ok(result) => Some(result),
+        Err(mpsc::TryRecvError::Empty) => None,
+        Err(mpsc::TryRecvError::Disconnected) => Some(Err(tr(
+            "Operazione PDF interrotta",
+            "PDF operation interrupted",
+        )
+        .into())),
+    }
+}
+
+struct Rendering {
+    started: Instant,
+    key: KeyPage,
+    cancel: Arc<AtomicBool>,
+    rx: Task<image::RgbaImage>,
+}
+impl Drop for Rendering {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+}
+
+#[derive(Default)]
+struct Previews {
+    renderer: Option<PathBuf>,
+    active: Option<Rendering>,
+    images: HashMap<KeyPage, Result<egui::TextureHandle, String>>,
+    order: VecDeque<KeyPage>,
+}
+impl Previews {
+    fn texture(&self, source: Option<SourcePage>, side: u32) -> Option<egui::TextureId> {
+        self.images
+            .get(&(source?, side))?
+            .as_ref()
+            .ok()
+            .map(|t| t.id())
+    }
+
+    fn refresh(
+        &mut self,
+        ctx: &egui::Context,
+        sources: &[Source],
+        current: Option<SourcePage>,
+        visible: Vec<SourcePage>,
+    ) {
+        let Some(renderer) = self.renderer.clone() else {
+            return;
+        };
+        // Do not let a slow thumbnail block a new selection. A late result
+        // belongs only to the request that owns its receiver.
+        if let Some(render) = &self.active
+            && current.is_some_and(|key| {
+                !self.images.contains_key(&(key, FULL)) && (key, FULL) != render.key
+            })
+        {
+            self.active = None;
+        }
+        if let Some(render) = &self.active
+            && let Some(result) = poll(&render.rx).or_else(|| {
+                (render.started.elapsed() >= Duration::from_secs(45)).then(|| {
+                    Err(tr(
+                        "Tempo scaduto durante l’apertura della pagina.",
+                        "Page preview timed out.",
+                    )
+                    .to_owned())
+                })
+            })
+        {
+            let key = render.key;
+            let texture = result.map(|img| {
+                let pixels = egui::ColorImage::from_rgba_unmultiplied(
+                    [img.width() as usize, img.height() as usize],
+                    img.as_raw(),
+                );
+                ctx.load_texture("pdf-page", pixels, egui::TextureOptions::LINEAR)
+            });
+            let limit = if key.1 == FULL { 3 } else { 60 };
+            if self.order.iter().filter(|k| k.1 == key.1).count() >= limit
+                && let Some(index) = self.order.iter().position(|k| k.1 == key.1)
+                && let Some(old) = self.order.remove(index)
+            {
+                self.images.remove(&old);
+            }
+            self.images.insert(key, texture);
+            self.order.push_back(key);
+            self.active = None;
+            ctx.request_repaint();
+        }
+        let next = current
+            .map(|k| (k, FULL))
+            .into_iter()
+            .chain(visible.into_iter().map(|k| (k, THUMB)))
+            .find(|k| !self.images.contains_key(k));
+        if self.active.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(30));
+            return;
+        }
+        if let Some(key @ ((id, page), side)) = next {
+            let snapshot = sources[id].snapshot.clone();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let flag = cancel.clone();
+            let rx =
+                task(move || pdf_preview::render(&renderer, snapshot.path(), page, side, &flag));
+            self.active = Some(Rendering {
+                started: Instant::now(),
+                key,
+                cancel,
+                rx,
+            });
+            ctx.request_repaint_after(Duration::from_millis(30));
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Action {
+    Stay,
+    Back,
+    Engines,
+}
+
+enum Event {
+    Added(Import),
+    Saved {
+        path: PathBuf,
+        full: bool,
+        warning: Option<String>,
+    },
+}
+#[derive(Clone, Copy)]
+enum Dialog {
+    Leave(Action),
+    Extract,
+    Move,
+}
+
+pub(crate) struct PdfEditor {
+    session: Session,
+    sources: Vec<Source>,
+    output_dir: Option<PathBuf>,
+    previews: Previews,
+    canvas: Canvas,
+    work: Option<Task<Event>>,
+    dialog: Option<Dialog>,
+    zoom: f32,
+    range: String,
+    destination: usize,
+    scroll_to_page: bool,
+    error: Option<String>,
+    output: Option<PathBuf>,
+    closing: bool,
+}
+
+impl PdfEditor {
+    pub(crate) fn new(
+        paths: Vec<PathBuf>,
+        renderer: Option<PathBuf>,
+        output_dir: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            session: Session::default(),
+            sources: vec![],
+            output_dir,
+            previews: Previews {
+                renderer,
+                ..Default::default()
+            },
+            canvas: Canvas::default(),
+            work: Some(task(move || prepare(paths, 0, MAX_PAGES).map(Event::Added))),
+            dialog: None,
+            zoom: 1.,
+            range: String::new(),
+            destination: 1,
+            scroll_to_page: true,
+            error: None,
+            output: None,
+            closing: false,
+        }
+    }
+
+    fn receive(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.work else { return };
+        let Some(event) = poll(rx) else {
+            ctx.request_repaint_after(Duration::from_millis(40));
+            return;
+        };
+        self.work = None;
+        match event {
+            Err(e) => self.error = Some(e),
+            Ok(Event::Added(import)) => {
+                let initial = self.sources.is_empty();
+                self.sources.extend(import.sources);
+                if !initial {
+                    self.session.checkpoint(false);
+                }
+                let book = &mut self.session.book;
+                book.current = book.pages.len();
+                book.pages.extend(import.pages);
+                self.page_changed();
+            }
+            Ok(Event::Saved {
+                path,
+                full,
+                warning,
+            }) => {
+                if full {
+                    self.session.saved = self.session.book.version;
+                }
+                self.error = warning;
+                self.output = Some(path);
+            }
+        }
+    }
+
+    fn page_changed(&mut self) {
+        self.canvas.deselect();
+        self.scroll_to_page = true;
+        self.session.dragging = false;
+    }
+
+    fn append(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        let offset = self.sources.len();
+        let remaining = MAX_PAGES - self.session.book.pages.len();
+        self.error = None;
+        self.work = Some(task(move || {
+            prepare(paths, offset, remaining).map(Event::Added)
+        }));
+    }
+
+    fn save(&mut self, selection: Option<Vec<usize>>) {
+        let input = self.sources[0].original.clone();
+        let stem = input.file_stem().unwrap_or_default().to_string_lossy();
+        let full = selection.is_none();
+        let suffix = if full {
+            tr("modificato", "edited")
+        } else {
+            tr("estratto", "extract")
+        };
+        let mut dialog = rfd::FileDialog::new()
+            .add_filter("PDF", &["pdf"])
+            .set_file_name(format!("{stem}-{suffix}.pdf"));
+        if let Some(dir) = self.output_dir.as_deref().or_else(|| input.parent()) {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(mut path) = dialog.save_file() else {
+            return;
+        };
+        if !path
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("pdf"))
+        {
+            path.set_extension("pdf");
+        }
+        if path.exists() {
+            self.error = Some(
+                tr(
+                    "Il file esiste già. Scegli un nuovo nome per la copia.",
+                    "This file already exists. Choose a new name for the copy.",
+                )
+                .into(),
+            );
+            return;
+        }
+        let pages = match selection {
+            Some(indices) => indices
+                .into_iter()
+                .map(|i| self.session.book.pages[i].clone())
+                .collect(),
+            None => self.session.book.pages.clone(),
+        };
+        let sources = self.sources.clone();
+        self.error = None;
+        self.output = None;
+        self.work = Some(task(move || {
+            let paths: Vec<_> = sources
+                .iter()
+                .map(|s| s.snapshot.path().to_owned())
+                .collect();
+            let pages: Vec<_> = pages.into_iter().map(Arc::unwrap_or_clone).collect();
+            let result = pdf_edit::save(&paths, &pages, &path)
+                .map(|_| path.clone())
+                .map_err(|e| format!("{e:#}"));
+            let warning = crate::image_editor::record_editor_history(
+                crate::gui_history::path(),
+                input,
+                OutputFormat::Pdf,
+                &result,
+                false,
+            )
+            .err()
+            .map(|e| format!("{e:#}"));
+            result.map_err(anyhow::Error::msg)?;
+            Ok(Event::Saved {
+                path,
+                full,
+                warning,
+            })
+        }));
+    }
+
+    fn history(&mut self, redo: bool) {
+        self.session.restore(redo);
+        self.page_changed();
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        if self.dialog.is_some()
+            || self.canvas.modal_open()
+            || ctx.wants_keyboard_input()
+            || egui::Popup::is_any_open(ctx)
+        {
+            return;
+        }
+        let key = |modifiers, key| ctx.input_mut(|i| i.consume_key(modifiers, key));
+        if key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::Z)
+            || key(egui::Modifiers::COMMAND, Key::Y)
+        {
+            self.history(true);
+        } else if key(egui::Modifiers::COMMAND, Key::Z) {
+            self.history(false);
+        } else if key(egui::Modifiers::COMMAND, Key::S) {
+            self.save(None);
+        } else if key(egui::Modifiers::NONE, Key::PageDown) {
+            let book = &mut self.session.book;
+            book.current = (book.current + 1).min(book.pages.len() - 1);
+            self.page_changed();
+        } else if key(egui::Modifiers::NONE, Key::PageUp) {
+            self.session.book.current = self.session.book.current.saturating_sub(1);
+            self.page_changed();
+        }
+    }
+
+    fn page_menu(&mut self, ui: &mut egui::Ui) {
+        let index = self.session.book.current;
+        let count = self.session.book.pages.len();
+        let room = count < MAX_PAGES;
+        if ui.button(tr("Ruota a destra", "Rotate right")).clicked() {
+            self.rotate(1);
+        } else if ui.button(tr("Ruota a sinistra", "Rotate left")).clicked() {
+            self.rotate(3);
+        } else if ui
+            .add_enabled(
+                room,
+                egui::Button::new(tr("Duplica pagina", "Duplicate page")),
+            )
+            .clicked()
+        {
+            self.session.insert(self.session.book.pages[index].clone());
+        } else if ui
+            .add_enabled(
+                room,
+                egui::Button::new(tr("Inserisci pagina vuota", "Insert blank page")),
+            )
+            .clicked()
+        {
+            let current = &self.session.book.pages[index];
+            let [_, _, w, h] = current
+                .crop
+                .unwrap_or([0., 0., current.size[0], current.size[1]]);
+            let size = if current.rotation % 2 == 1 {
+                [h, w]
+            } else {
+                [w, h]
+            };
+            self.session.insert(Arc::new(EditPage {
+                source: None,
+                size,
+                rotation: 0,
+                crop: None,
+                marks: vec![],
+            }));
+        } else if ui
+            .add_enabled(
+                count > 1,
+                egui::Button::new(tr("Sposta alla posizione…", "Move to position…")),
+            )
+            .clicked()
+        {
+            self.destination = index + 1;
+            self.dialog = Some(Dialog::Move);
+        } else if ui
+            .add_enabled(
+                count > 1,
+                egui::Button::new(tr("Elimina pagina", "Delete page")),
+            )
+            .clicked()
+        {
+            self.session.remove();
+        } else if ui
+            .button(tr("Numera tutte le pagine", "Number all pages"))
+            .on_hover_text(tr(
+                "Aggiunge numeri di pagina come testo modificabile nell’ordine attuale.",
+                "Adds editable page numbers in the current order.",
+            ))
+            .clicked()
+        {
+            self.session.number_pages();
+        } else if ui.button(tr("Estrai pagine…", "Extract pages…")).clicked() {
+            self.range = (index + 1).to_string();
+            self.dialog = Some(Dialog::Extract);
+        } else {
+            return;
+        }
+        self.page_changed();
+        ui.close();
+    }
+
+    fn rotate(&mut self, turns: u8) {
+        self.session.checkpoint(false);
+        let book = &mut self.session.book;
+        let page = Arc::make_mut(&mut book.pages[book.current]);
+        page.rotation = (page.rotation + turns) % 4;
+    }
+
+    fn header(&mut self, ui: &mut egui::Ui) -> Action {
+        let mut action = Action::Stay;
+        let colors = theme::palette(ui.ctx());
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.;
+            ui.spacing_mut().button_padding.x = 9.;
+            if ui
+                .button(theme::button_text(
+                    FluentIcon::Back,
+                    tr("File", "Files"),
+                    colors.text,
+                ))
+                .clicked()
+            {
+                action = Action::Back;
+            }
+            ui.label(theme::heading(tr("Editor PDF", "PDF editor"), 18.));
+            ui.separator();
+            if ui
+                .add_enabled(
+                    !self.session.undo.is_empty(),
+                    egui::Button::new(tr("Annulla", "Undo")),
+                )
+                .on_hover_text("Ctrl+Z")
+                .clicked()
+            {
+                self.history(false);
+            }
+            if ui
+                .add_enabled(
+                    !self.session.redo.is_empty(),
+                    egui::Button::new(tr("Ripeti", "Redo")),
+                )
+                .on_hover_text("Ctrl+Y")
+                .clicked()
+            {
+                self.history(true);
+            }
+            if ui.button(tr("+ Aggiungi PDF", "+ Add PDF")).clicked()
+                && let Some(files) = rfd::FileDialog::new()
+                    .add_filter("PDF", &["pdf"])
+                    .pick_files()
+            {
+                self.append(files);
+            }
+            ui.menu_button(theme::button_text(FluentIcon::ChevronDown,tr("Pagine", "Pages"),colors.text), |ui| self.page_menu(ui));
+            let save = egui::Button::new(
+                RichText::new(tr("Salva copia…", "Save copy…")).color(colors.accent_text),
+            )
+            .fill(colors.accent);
+            if ui.add(save).on_hover_text(tr("Ctrl+S · Salva una copia con le modifiche incorporate. Segnalibri, tag di accessibilità e metadati del documento non vengono trasferiti.","Ctrl+S · Save a copy with the edits embedded. Bookmarks, accessibility tags and document metadata are omitted.")).clicked() {
+                self.save(None);
+            }
+        });
+        action
+    }
+
+    fn sidebar(&mut self, ui: &mut egui::Ui) -> Vec<SourcePage> {
+        let colors = theme::palette(ui.ctx());
+        let current = self.session.book.current;
+        let count = self.session.book.pages.len();
+        let mut visible = vec![];
+        let mut select = None;
+        let mut movement = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.;
+            let mut n = current + 1;
+            if ui
+                .add(egui::DragValue::new(&mut n).range(1..=count))
+                .changed()
+            {
+                select = Some(n - 1);
+            }
+            ui.weak(format!("/ {count}"));
+        });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.;
+            ui.spacing_mut().button_padding.x = 8.;
+            for (icon, tip, to) in [
+                (
+                    FluentIcon::ChevronUp,
+                    tr("Sposta su", "Move up"),
+                    current.checked_sub(1),
+                ),
+                (
+                    FluentIcon::ChevronDown,
+                    tr("Sposta giù", "Move down"),
+                    (current + 1 < count).then_some(current + 1),
+                ),
+            ] {
+                if ui
+                    .add_enabled(to.is_some(), egui::Button::new(theme::icon(icon, 14.)))
+                    .on_hover_text(tip)
+                    .clicked()
+                {
+                    movement = to;
+                }
+            }
+            if ui
+                .button(theme::icon(FluentIcon::Refresh, 14.))
+                .on_hover_text(tr("Ruota a destra", "Rotate right"))
+                .clicked()
+            {
+                self.rotate(1);
+                self.page_changed();
+            }
+        });
+        let row = 119.;
+        let mut scroll = egui::ScrollArea::vertical().id_salt("pdf-pages");
+        if self.scroll_to_page {
+            self.scroll_to_page = false;
+            scroll = scroll.vertical_scroll_offset(
+                ((row + ui.spacing().item_spacing.y) * current as f32
+                    - ui.available_height() * 0.4)
+                    .max(0.),
+            );
+        }
+        scroll.show_rows(ui, row, count, |ui, rows| {
+            for index in rows {
+                let page = &self.session.book.pages[index];
+                let (rect, response) =
+                    ui.allocate_exact_size(egui::vec2(112., row), egui::Sense::click_and_drag());
+                let active = current == index;
+                let over = response.hovered() || response.contains_pointer();
+                let stroke = if active {
+                    egui::Stroke::new(2.0_f32, colors.accent)
+                } else {
+                    egui::Stroke::new(1.0_f32, colors.stroke)
+                };
+                let painter = ui.painter();
+                painter.rect(
+                    rect,
+                    5.,
+                    if over { colors.card_hover } else { colors.card },
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
+                if let Some(id) = page.source {
+                    visible.push(id);
+                }
+                self.canvas.thumbnail(
+                    painter,
+                    page,
+                    self.previews.texture(page.source, THUMB),
+                    rect.center_top() + egui::vec2(0., 49.),
+                );
+                let badge = if !page.marks.is_empty() || page.crop.is_some() || page.rotation != 0 {
+                    " •"
+                } else {
+                    ""
+                };
+                painter.text(
+                    rect.center_bottom() - egui::vec2(0., 14.),
+                    egui::Align2::CENTER_CENTER,
+                    format!("{}{badge}", index + 1),
+                    theme::semibold_font(13.),
+                    if active { colors.accent } else { colors.text },
+                );
+                if response.clicked() {
+                    select = Some(index);
+                }
+                if response.drag_started() {
+                    response.dnd_set_drag_payload(index);
+                }
+                if let Some(from) = response.dnd_release_payload::<usize>()
+                    && *from < count
+                {
+                    self.session.book.current = *from;
+                    movement = Some(index);
+                }
+                if response.dnd_hover_payload::<usize>().is_some() {
+                    painter.hline(
+                        rect.x_range(),
+                        rect.top(),
+                        egui::Stroke::new(3.0_f32, colors.accent),
+                    );
+                }
+                response.on_hover_text(tr(
+                    "Trascina per riordinare. Il punto indica una pagina modificata.",
+                    "Drag to reorder. A dot indicates an edited page.",
+                ));
+            }
+        });
+        if let Some(next) = select {
+            self.session.book.current = next;
+            self.page_changed();
+        }
+        if let Some(to) = movement {
+            self.session.move_to(to);
+            self.page_changed();
+        }
+        visible
+    }
+
+    fn footer(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::palette(ui.ctx());
+        let page = &self.session.book.pages[self.session.book.current];
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.;
+            ui.spacing_mut().button_padding = egui::vec2(8., 3.);
+            if ui.button("−").clicked() {
+                self.zoom = (self.zoom / 1.25).max(0.5);
+            }
+            if ui
+                .button(format!("{:.0}%", 100. * self.zoom))
+                .on_hover_text(tr("Adatta alla finestra", "Fit page"))
+                .clicked()
+            {
+                self.zoom = 1.;
+            }
+            if ui.button("+").clicked() {
+                self.zoom = (self.zoom * 1.25).min(6.);
+            }
+            ui.separator();
+            let name = if let Some((source, n)) = page.source {
+                let name = self.sources[source]
+                    .original
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                trf!("{name} · pag. {n}", "{name} · p. {n}")
+            } else {
+                tr("Pagina vuota", "Blank page").to_owned()
+            };
+            if self.session.saved != self.session.book.version {
+                ui.colored_label(colors.accent, "●")
+                    .on_hover_text(tr("Modifiche da salvare", "Unsaved changes"));
+            }
+            ui.add(egui::Label::new(name).truncate());
+        });
+        if let Some(error) = self.error.clone() {
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button("×").clicked() {
+                    self.error = None;
+                }
+                ui.colored_label(colors.error, error);
+            });
+        }
+        if let Some(path) = self.output.clone() {
+            ui.horizontal(|ui| {
+                if ui.small_button("×").clicked() {
+                    self.output = None;
+                }
+                if ui.button(tr("Apri cartella", "Open folder")).clicked()
+                    && let Some(parent) = path.parent()
+                    && let Err(error) = platform::open_folder(parent)
+                {
+                    self.error = Some(error.to_string());
+                }
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(platform::display_path(&path)).color(colors.success),
+                    )
+                    .truncate(),
+                );
+            });
+        }
+    }
+
+    fn modal(&mut self, ctx: &egui::Context, dialog: Dialog) -> Action {
+        let mut action = Action::Stay;
+        let response = egui::Modal::new("pdf-dialog".into()).show(ctx, |ui| {
+            ui.set_width(360.);
+            match dialog {
+                Dialog::Leave(to) => {
+                    ui.heading(tr("Modifiche non salvate", "Unsaved changes"));
+                    ui.label(tr(
+                        "Vuoi uscire e perdere le modifiche a questo PDF?",
+                        "Leave and discard the changes to this PDF?",
+                    ));
+                    if ui
+                        .button(tr("Esci senza salvare", "Discard changes"))
+                        .clicked()
+                    {
+                        self.dialog = None;
+                        if to == Action::Stay {
+                            self.closing = true;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        } else {
+                            action = to;
+                        }
+                    }
+                }
+                Dialog::Extract => {
+                    ui.heading(tr("Estrai pagine", "Extract pages"));
+                    ui.label(tr(
+                        "Indica le pagine nell’ordine desiderato, ad esempio 1-3, 5, 2.",
+                        "Enter pages in the desired order, for example 1-3, 5, 2.",
+                    ));
+                    ui.text_edit_singleline(&mut self.range);
+                    let indices = page_range(&self.range, self.session.book.pages.len());
+                    if let Some(indices) = indices {
+                        if ui
+                            .button(tr("Salva selezione…", "Save selection…"))
+                            .clicked()
+                        {
+                            self.dialog = None;
+                            self.save(Some(indices));
+                        }
+                    } else {
+                        ui.colored_label(
+                            theme::palette(ctx).error,
+                            tr("Controlla i numeri di pagina.", "Check the page numbers."),
+                        );
+                    }
+                }
+                Dialog::Move => {
+                    ui.heading(tr("Sposta alla posizione", "Move to position"));
+                    ui.add(
+                        egui::DragValue::new(&mut self.destination)
+                            .range(1..=self.session.book.pages.len()),
+                    );
+                    if ui.button(tr("Sposta", "Move")).clicked() {
+                        self.session.move_to(self.destination - 1);
+                        self.page_changed();
+                        self.dialog = None;
+                    }
+                }
+            }
+            if ui.button(tr("Annulla", "Cancel")).clicked() {
+                self.dialog = None;
+            }
+        });
+        if response.should_close() {
+            self.dialog = None;
+        }
+        action
+    }
+
+    pub(crate) fn show(&mut self, ctx: &egui::Context) -> Action {
+        theme::sync_window_theme(ctx);
+        self.receive(ctx);
+        let busy = self.work.is_some();
+        let dirty = self.session.saved != self.session.book.version;
+        if ctx.input(|i| i.viewport().close_requested()) && !self.closing && (busy || dirty) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if !busy {
+                self.dialog = Some(Dialog::Leave(Action::Stay));
+            }
+        }
+        if (!dirty || self.closing)
+            && let Some((warning, _)) = crate::gui_history::guard_close(ctx, busy, self.closing)
+        {
+            self.error = Some(warning);
+        }
+        let mut action = Action::Stay;
+        let colors = theme::palette(ctx);
+        if busy || self.session.book.pages.is_empty() {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(60.);
+                    ui.heading(tr("Editor PDF", "PDF editor"));
+                    if busy {
+                        ui.spinner();
+                        ui.label(tr("Preparazione del PDF…", "Preparing PDF…"));
+                    } else {
+                        if let Some(message) = &self.error {
+                            ui.colored_label(colors.error, message);
+                        }
+                        if ui.button(tr("Torna ai file", "Back to files")).clicked() {
+                            action = Action::Back;
+                        }
+                    }
+                });
+            });
+            return action;
+        }
+        self.shortcuts(ctx);
+        if self.work.is_some() {
+            ctx.request_repaint();
+            return Action::Stay;
+        }
+        if self.dialog.is_none() && !self.canvas.modal_open() {
+            let paths = ctx.input(|i| {
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .filter_map(|f| f.path.clone())
+                    .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("pdf")))
+                    .collect::<Vec<_>>()
+            });
+            if !paths.is_empty() {
+                self.append(paths);
+                ctx.request_repaint();
+                return Action::Stay;
+            }
+        }
+        let frame = egui::Frame::new()
+            .fill(colors.card)
+            .inner_margin(egui::Margin::symmetric(14, 8));
+        egui::TopBottomPanel::top("pdf-file")
+            .frame(frame)
+            .show(ctx, |ui| {
+                action = self.header(ui);
+            });
+        if self.work.is_some() {
+            ctx.request_repaint();
+            return Action::Stay;
+        }
+        egui::TopBottomPanel::bottom("pdf-status")
+            .frame(frame)
+            .show(ctx, |ui| self.footer(ui));
+        let visible = egui::SidePanel::left("pdf-pages-panel")
+            .exact_width(145.)
+            .resizable(false)
+            .frame(egui::Frame::new().fill(colors.canvas).inner_margin(10))
+            .show(ctx, |ui| self.sidebar(ui))
+            .inner;
+        let current = self.session.book.current;
+        let mut page = (*self.session.book.pages[current]).clone();
+        self.previews
+            .refresh(ctx, &self.sources, page.source, visible);
+        let texture = self.previews.texture(page.source, FULL);
+        let ready = page.source.is_none() || texture.is_some();
+        let mut changed = false;
+        egui::TopBottomPanel::top("pdf-tools")
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.add_enabled_ui(ready, |ui| changed |= self.canvas.toolbar(ui, &mut page));
+            });
+        let background = if ctx.style().visuals.dark_mode {
+            Color32::from_gray(23)
+        } else {
+            Color32::from_rgb(226, 230, 235)
+        };
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(background).inner_margin(14))
+            .show(ctx, |ui| {
+                if ready {
+                    let [w, h] = page.size;
+                    let (w, h) = if page.rotation % 2 == 1 { (h, w) } else { (w, h) };
+                    let scale = (ui.available_width() / w).min(ui.available_height() / h)
+                        .max(0.001) * self.zoom;
+                    use egui::scroll_area::ScrollSource;
+                    egui::ScrollArea::both()
+                        .id_salt(("pdf-paper", current))
+                        .auto_shrink([false, false])
+                        .scroll_source(ScrollSource::SCROLL_BAR | ScrollSource::MOUSE_WHEEL)
+                        .show(ui, |ui| {
+                            ui.add_space(((ui.available_height() - h * scale) / 2.).max(0.));
+                            changed |= self.canvas.show(ui, &mut page, texture, scale);
+                        });
+                } else {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(56.);
+                        if self.previews.renderer.is_none() {
+                            ui.heading(tr("Anteprima PDF", "PDF preview"));
+                            ui.label(tr(
+                                "Per vedere e annotare le pagine, configura Poppler nei motori. Puoi già organizzare ed estrarre le pagine.",
+                                "Set up Poppler in Engines to preview and annotate pages. You can already organize and extract pages.",
+                            ));
+                            if ui.button(tr("Configura motori…", "Configure engines…")).clicked() {
+                                action = Action::Engines;
+                            }
+                        } else if let Some(source) = page.source
+                            && let Some(Err(msg)) = self.previews.images.get(&(source, FULL))
+                        {
+                            ui.colored_label(colors.error, msg);
+                            if ui.button(tr("Riprova", "Retry")).clicked() {
+                                self.previews.images.remove(&(source, FULL));
+                                self.previews.order.retain(|k| *k != (source, FULL));
+                                ctx.request_repaint();
+                            }
+                        } else {
+                            ui.spinner();
+                            ui.label(tr("Apertura pagina…", "Opening page…"));
+                        }
+                    });
+                }
+            });
+        let down = ctx.input(|i| i.pointer.primary_down());
+        if changed {
+            self.session.checkpoint(down || self.session.dragging);
+            self.session.book.pages[current] = Arc::new(page);
+        }
+        if !down {
+            self.session.dragging = false;
+        }
+        if action != Action::Stay && self.session.book.version != self.session.saved {
+            self.dialog = Some(Dialog::Leave(action));
+            action = Action::Stay;
+        }
+        if let Some(dialog) = self.dialog {
+            return self.modal(ctx, dialog);
+        }
+        action
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sheet(w: f32) -> Arc<EditPage> {
+        Arc::new(EditPage {
+            source: None,
+            size: [w, 500.],
+            rotation: 0,
+            crop: None,
+            marks: vec![],
+        })
+    }
+
+    #[test]
+    fn extraction_respects_requested_order_and_rejects_invalid_numbers() {
+        assert_eq!(page_range("3, 1-2, 1", 3), Some(vec![2, 0, 1, 0]));
+        for invalid in ["", "3-2", "0,1", "2,", "4", "-1", "1-", "1-2-3"] {
+            assert!(page_range(invalid, 3).is_none());
+        }
+    }
+
+    #[test]
+    fn undo_restores_page_contents_index_and_clean_state() {
+        let mut s = Session::default();
+        s.book.pages = vec![sheet(200.), sheet(300.)];
+        s.move_to(1);
+        assert_eq!(s.book.pages[1].size[0], 200.);
+        s.insert(s.book.pages[1].clone());
+        s.number_pages();
+        assert_eq!(s.book.pages[2].marks.len(), 1);
+        s.restore(false);
+        assert!(s.book.pages.iter().all(|p| p.marks.is_empty()));
+        s.restore(false);
+        s.restore(false);
+        assert_eq!(s.book.version, s.saved);
+        assert_eq!(s.book.current, 0);
+        s.restore(true);
+        s.remove();
+        s.remove();
+        assert_eq!(s.book.pages.len(), 1);
+        assert_eq!(s.book.pages[0].size[0], 300.);
+        assert!(s.redo.is_empty());
+    }
+
+    #[test]
+    fn snapshot_survives_source_changes_and_is_removed_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("example.pdf");
+        pdf_edit::save(&[], &[(*sheet(350.)).clone()], &path).unwrap();
+        let import = prepare(vec![path.clone()], 0, 3).unwrap();
+        std::fs::write(&path, b"changed").unwrap();
+        let snapshot = import.sources[0].snapshot.path().to_owned();
+        assert_eq!(
+            pdf_edit::inspect(&snapshot, 0).unwrap()[0].size,
+            [350., 500.]
+        );
+        drop(import);
+        assert!(!snapshot.exists());
+    }
+}

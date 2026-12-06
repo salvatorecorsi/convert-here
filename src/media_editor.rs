@@ -76,6 +76,7 @@ impl Selection {
 struct Timeline {
     active: Option<Handle>,
     selected_end: bool,
+    playhead: Option<f64>,
 }
 impl Timeline {
     fn show(
@@ -196,6 +197,16 @@ impl Timeline {
                 colors.text,
             );
         }
+        if let Some(time) = self.playhead {
+            let px = x(time.clamp(selection.start, selection.end));
+            let top = egui::pos2(px, content.top());
+            let line = [top, egui::pos2(px, content.bottom())];
+            ui.painter()
+                .line_segment(line, egui::Stroke::new(3.0_f32, Color32::BLACK));
+            ui.painter()
+                .line_segment(line, egui::Stroke::new(1.5_f32, Color32::WHITE));
+            ui.painter().circle_filled(top, 4.5, colors.text);
+        }
         let before = *selection;
         let pressed = ui.input(|input| input.pointer.primary_pressed());
         let origin = ui.input(|input| input.pointer.press_origin());
@@ -276,6 +287,116 @@ impl Timeline {
     }
 }
 
+#[cfg(windows)]
+#[derive(Default)]
+struct Transport {
+    player: Option<media_preview::Playback>,
+    position: f64,
+    playing: bool,
+    looping: bool,
+    restart_at: Option<std::time::Instant>,
+    error: Option<String>,
+}
+
+#[cfg(windows)]
+impl Transport {
+    fn seek(&mut self, position: f64) {
+        // Retire the old worker immediately. While dragging, only decode again
+        // after a short idle period, so a gesture doesn't flood the process list.
+        self.player = None;
+        self.position = position;
+        self.restart_at = self
+            .playing
+            .then(|| std::time::Instant::now() + Duration::from_millis(120));
+        self.error = None;
+    }
+
+    fn stop(&mut self, start: f64) {
+        self.playing = false;
+        self.seek(start);
+    }
+
+    fn poll(&mut self, start: f64) {
+        if let Some(player) = &mut self.player {
+            self.position = player.position();
+            if let Some(result) = player.finished() {
+                self.stop(start);
+                self.error = result.err().map(|e| format!("{e:#}"));
+            }
+        }
+    }
+
+    fn controls(&mut self, ui: &mut egui::Ui, range: std::ops::Range<f64>) {
+        ui.horizontal_wrapped(|ui| {
+            let label = if self.playing {
+                tr("Pausa", "Pause")
+            } else {
+                tr("Riproduci", "Play")
+            };
+            if ui
+                .button(theme::button_text(
+                    if self.playing {
+                        FluentIcon::Pause
+                    } else {
+                        FluentIcon::Play
+                    },
+                    label,
+                    theme::palette(ui.ctx()).text,
+                ))
+                .clicked()
+            {
+                if !self.playing && self.position >= range.end {
+                    self.seek(range.start);
+                }
+                self.playing = !self.playing;
+                self.restart_at = None;
+                self.error = None;
+                if let Some(player) = &self.player {
+                    player.pause(!self.playing);
+                }
+            }
+            if ui.button(tr("Torna all’inizio", "Back to start")).clicked() {
+                self.seek(range.start);
+            }
+            if ui
+                .checkbox(&mut self.looping, tr("Loop selezione", "Loop selection"))
+                .changed()
+                && let Some(player) = &self.player
+            {
+                player.set_loop(self.looping);
+            }
+            ui.monospace(format!(
+                "{} / {}",
+                time_label(self.position - range.start),
+                time_label(range.end - range.start)
+            ));
+        });
+        ui.scope(|ui| {
+            ui.spacing_mut().slider_width = ui.available_width();
+            let mut cursor = self.position;
+            if ui
+                .add(
+                    egui::Slider::new(&mut cursor, range.start..=range.end)
+                        .show_value(false)
+                        .smart_aim(false)
+                        .clamping(egui::SliderClamping::Edits)
+                        .fixed_decimals(3),
+                )
+                .on_hover_text(tr(
+                    "Sposta l’ascolto nella selezione senza cambiare il taglio.",
+                    "Seek within the selection without changing the trim.",
+                ))
+                .changed()
+            {
+                self.seek(cursor);
+            }
+        });
+        if let Some(error) = &self.error {
+            ui.colored_label(theme::palette(ui.ctx()).error, error);
+        }
+    }
+}
+
 enum Event {
     Progress(Progress),
     Prepared(Result<MediaPreview, String>),
@@ -306,6 +427,8 @@ pub(crate) struct MediaEditor {
     frames: Vec<(f64, egui::TextureHandle)>,
     selection: Option<Selection>,
     timeline: Timeline,
+    #[cfg(windows)]
+    transport: Transport,
     range_dirty: bool,
     gain_db: f64,
     muted: bool,
@@ -373,6 +496,8 @@ impl MediaEditor {
             frames: vec![],
             selection: None,
             timeline: Timeline::default(),
+            #[cfg(windows)]
+            transport: Transport::default(),
             range_dirty: false,
             gain_db,
             muted,
@@ -475,6 +600,10 @@ impl MediaEditor {
                         Ok(preview) => {
                             self.selection =
                                 Some(Selection::from_settings(preview.duration, &self.settings));
+                            #[cfg(windows)]
+                            if let Some(selection) = self.selection {
+                                self.transport.stop(selection.start);
+                            }
                             if let Some(wave) = &preview.waveform {
                                 self.waveform = Some(texture(ctx, "media-waveform", wave));
                             }
@@ -652,6 +781,60 @@ impl MediaEditor {
         });
     }
 
+    #[cfg(windows)]
+    fn tick_playback(&mut self, ctx: &egui::Context) {
+        let (Some(range), Some(preview)) = (self.play_range(), &self.preview) else {
+            return;
+        };
+        if !self.transport.playing || !preview.has_audio {
+            return;
+        }
+        ctx.request_repaint_after(Duration::from_millis(20));
+        if self.transport.player.is_some()
+            || self
+                .transport
+                .restart_at
+                .is_some_and(|time| time > std::time::Instant::now())
+        {
+            return;
+        }
+        if !range.contains(&self.transport.position) {
+            self.transport.position = range.start;
+        }
+        let result = self.current_settings().and_then(|settings| {
+            media_preview::Playback::start(
+                self.input.clone(),
+                self.tools.clone(),
+                preview.stamp.clone(),
+                settings,
+                range.clone(),
+                self.transport.position,
+                self.transport.looping,
+            )
+        });
+        match result {
+            Ok(player) => self.transport.player = Some(player),
+            Err(error) => {
+                self.transport.stop(range.start);
+                self.transport.error = Some(format!("{error:#}"));
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn play_range(&self) -> Option<std::ops::Range<f64>> {
+        let selection = self.selection?;
+        let end = self
+            .settings
+            .limits
+            .max_duration
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map_or(selection.end, |limit| {
+                (selection.start + limit).min(selection.end)
+            });
+        Some(selection.start..end)
+    }
+
     pub(crate) fn show(&mut self, ctx: &egui::Context) -> Option<MediaEditorAction> {
         self.receive(ctx);
         if self.pending_prepare && !self.is_busy() && !self.closing && !self.back_when_idle {
@@ -669,6 +852,17 @@ impl MediaEditor {
         }
         if self.back_when_idle && !self.is_busy() {
             return Some(MediaEditorAction::Back);
+        }
+        #[cfg(windows)]
+        let before = (
+            self.selection,
+            self.gain_db,
+            self.muted,
+            self.settings.format,
+        );
+        #[cfg(windows)]
+        if let Some(selection) = self.selection {
+            self.transport.poll(selection.start);
         }
         theme::sync_window_theme(ctx);
         let mut back = false;
@@ -740,6 +934,13 @@ impl MediaEditor {
                     ui.label(RichText::new(tr("Forma d’onda e fotogrammi della sorgente, prima delle modifiche.","Source waveform and frames, before edits.")).color(theme::palette(ctx).secondary));
                     for warning in &preview.warnings {ui.colored_label(theme::palette(ctx).secondary,warning);}
                 }
+                #[cfg(windows)]
+                if self.preview.as_ref().is_some_and(|preview| preview.has_audio)
+                    && let Some(range) = self.play_range() {
+                    ui.add_space(10.0);
+                    ui.add_enabled_ui(!self.is_busy(), |ui| self.transport.controls(ui, range));
+                    self.timeline.playhead = Some(self.transport.position);
+                }
                 if let Some(selection)=&mut self.selection {
                     ui.add_space(12.0);
                     ui.add_enabled_ui(self.task.as_ref().is_none_or(|task|task.kind!=Work::Save),|ui|{
@@ -748,10 +949,10 @@ impl MediaEditor {
                         ui.horizontal_wrapped(|ui|{
                             ui.label(tr("Inizio","Start"));
                             let old=selection.start;
-                            if ui.add(egui::DragValue::new(&mut selection.start).range(0.0..=selection.duration).speed(0.1).suffix(" s")).changed(){let value=selection.start;selection.start=old;selection.set(Handle::Start,value);self.range_dirty=true;}
+                            if ui.add(egui::DragValue::new(&mut selection.start).range(0.0..=selection.duration).speed(0.01).fixed_decimals(3).suffix(" s")).changed(){let value=selection.start;selection.start=old;selection.set(Handle::Start,value);self.range_dirty=true;}
                             ui.label(tr("Fine","End"));
                             let old=selection.end;
-                            if ui.add(egui::DragValue::new(&mut selection.end).range(0.0..=selection.duration).speed(0.1).suffix(" s")).changed(){let value=selection.end;selection.end=old;selection.set(Handle::End,value);self.range_dirty=true;}
+                            if ui.add(egui::DragValue::new(&mut selection.end).range(0.0..=selection.duration).speed(0.01).fixed_decimals(3).suffix(" s")).changed(){let value=selection.end;selection.end=old;selection.set(Handle::End,value);self.range_dirty=true;}
                             if ui.button(tr("Intero file","Entire file")).clicked(){selection.start=0.0;selection.end=selection.duration;self.range_dirty=true;}
                         });
                         ui.label(trf!("Intervallo: {} → {} · selezionati {}","Interval: {} → {} · selected {}",time_label(selection.start),time_label(selection.end),time_label(selection.end-selection.start)));
@@ -773,6 +974,27 @@ impl MediaEditor {
             save = false;
             defaults = false;
             profile = false;
+        }
+        #[cfg(windows)]
+        if let Some(selection) = self.selection {
+            if back
+                || save
+                || defaults
+                || profile
+                || self.is_busy()
+                || ctx.input(|input| input.viewport().close_requested())
+            {
+                self.transport.stop(selection.start);
+            } else {
+                if before.0 != self.selection {
+                    self.transport.seek(selection.start);
+                } else if (before.1, before.2, before.3)
+                    != (self.gain_db, self.muted, self.settings.format)
+                {
+                    self.transport.seek(self.transport.position);
+                }
+                self.tick_playback(ctx);
+            }
         }
         if back {
             if let Some(task) = &self.task {
@@ -887,6 +1109,34 @@ use anyhow::Context;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(windows)]
+    fn seek_slider_does_not_round_playback_into_repeated_restarts() {
+        let ctx = egui::Context::default();
+        theme::configure(&ctx);
+        let position = 1.0 / 3.0;
+        let mut transport = Transport {
+            playing: true,
+            position,
+            looping: true,
+            ..Transport::default()
+        };
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                transport.controls(ui, 0.03..1.5);
+            });
+        });
+        assert_eq!(transport.position, position);
+        assert!(transport.restart_at.is_none());
+        transport.seek(0.2);
+        assert!(transport.restart_at.is_some());
+        transport.stop(0.03);
+        assert!(!transport.playing);
+        assert!(transport.looping);
+        assert_eq!(transport.position, 0.03);
+        assert!(transport.restart_at.is_none());
+    }
+
     fn timeline_frame(
         ctx: &egui::Context,
         events: Vec<egui::Event>,

@@ -206,6 +206,8 @@ pub enum FluentIcon {
     Document,
     Info,
     Audio,
+    Play,
+    Pause,
     Video,
     Image,
     Raw,
@@ -236,6 +238,8 @@ impl FluentIcon {
             Self::Back => '\u{E72B}',
             Self::Document => '\u{E8A5}',
             Self::Info => '\u{E946}',
+            Self::Play => '\u{E768}',
+            Self::Pause => '\u{E769}',
             Self::Audio => '\u{E8D6}',
             Self::Video => '\u{E714}',
             Self::Image => '\u{E8B9}',
@@ -420,6 +424,10 @@ pub fn paint_logo(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
 
 fn windows_fonts() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
+    fonts.families.insert(
+        FontFamily::Name("PDF Ubuntu".into()),
+        vec!["Ubuntu-Light".into()],
+    );
     let fallback = fonts
         .families
         .get(&FontFamily::Proportional)

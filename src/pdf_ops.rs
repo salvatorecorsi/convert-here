@@ -19,7 +19,7 @@ const MAX_PAGES: usize = 10_000;
 const MAX_TREE_DEPTH: usize = 128;
 const INHERITED: [&[u8]; 4] = [b"Resources", b"MediaBox", b"CropBox", b"Rotate"];
 
-type Page = (ObjectId, Dictionary);
+pub(crate) type Page = (ObjectId, Dictionary);
 
 /// Merge pages in input/file order into one collision-safe `*-unito.pdf`.
 pub fn merge(
@@ -149,6 +149,15 @@ pub(crate) fn merge_ordered(
 }
 
 pub(crate) fn merge_page_count(input: &Path, cancel: &AtomicBool) -> Result<u32> {
+    let (_, pages) = load_static_pages(input, cancel)?;
+    Ok(u32::try_from(pages.len())?)
+}
+
+/// Validate the same restrictions before either interactive page workflow.
+pub(crate) fn load_static_pages(
+    input: &Path,
+    cancel: &AtomicBool,
+) -> Result<(Document, Vec<Page>)> {
     cancelled(cancel)?;
     let (_, document, _) = load(input)?;
     reject_forms(&document)?;
@@ -166,15 +175,15 @@ pub(crate) fn merge_page_count(input: &Path, cancel: &AtomicBool) -> Result<u32>
                     bail!(
                         "{}",
                         crate::trf!(
-                            "Il PDF contiene campi modulo: esportalo come PDF statico prima di unirlo",
-                            "The PDF contains form fields: export it as a static PDF before merging"
+                            "Il PDF contiene campi modulo: esportalo come PDF statico prima di procedere",
+                            "The PDF contains form fields: export it as a static PDF before continuing"
                         )
                     );
                 }
             }
         }
     }
-    Ok(u32::try_from(pages.len())?)
+    Ok((document, pages))
 }
 
 /// Export one PDF per page. A failed/cancelled batch rolls back files it owns.
@@ -370,8 +379,8 @@ fn reject_forms(document: &Document) -> Result<()> {
             bail!(
                 "{}",
                 crate::trf!(
-                    "Il PDF contiene moduli interattivi: esportalo come PDF statico prima di unire o separare le pagine",
-                    "The PDF contains interactive forms: export it as a static PDF before merging or splitting pages"
+                    "Il PDF contiene moduli interattivi: esportalo come PDF statico prima di procedere",
+                    "The PDF contains interactive forms: export it as a static PDF before continuing"
                 )
             );
         }
@@ -471,7 +480,7 @@ fn pages(document: &Document) -> Result<Vec<Page>> {
     Ok(output)
 }
 
-fn rebuild(source: &Document, pages: &[Page]) -> Result<Document> {
+pub(crate) fn rebuild(source: &Document, pages: &[Page]) -> Result<Document> {
     let allowed: BTreeSet<ObjectId> = pages.iter().map(|(id, _)| *id).collect();
     let mut output = source.clone();
     for (id, dictionary) in pages {
@@ -554,7 +563,7 @@ fn rebuild(source: &Document, pages: &[Page]) -> Result<Document> {
     Ok(output)
 }
 
-fn attach_pages(document: &mut Document, pages: &[ObjectId]) -> Result<()> {
+pub(crate) fn attach_pages(document: &mut Document, pages: &[ObjectId]) -> Result<()> {
     let parent = document.add_object(dictionary! {
         "Type" => "Pages", "Kids" => pages.iter().copied().map(Object::Reference).collect::<Vec<_>>(), "Count" => pages.len() as i64,
     });

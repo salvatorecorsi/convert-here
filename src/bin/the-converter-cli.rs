@@ -16,6 +16,10 @@ pub mod image_editor;
 pub mod media_editor;
 #[path = "../media_options_ui.rs"]
 pub mod media_options_ui;
+#[path = "../pdf_canvas.rs"]
+mod pdf_canvas;
+#[path = "../pdf_editor.rs"]
+mod pdf_editor;
 #[path = "../pdf_merge_app.rs"]
 pub mod pdf_merge_app;
 #[path = "../pdf_merge_ui.rs"]

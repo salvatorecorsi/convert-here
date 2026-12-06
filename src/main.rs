@@ -8,6 +8,8 @@ pub mod gui_history;
 pub mod image_editor;
 pub mod media_editor;
 pub mod media_options_ui;
+mod pdf_canvas;
+mod pdf_editor;
 pub mod pdf_merge_app;
 pub mod pdf_merge_ui;
 pub mod profile_manager;

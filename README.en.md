@@ -36,6 +36,8 @@ The [0.8.1 gallery](docs/store-assets/0.8.1/README.md) contains two new captures
 
 ## Editor and profiles
 
+**New in development** · Choose **Convert to → Custom settings…** for one or more PDFs, or **Edit…** next to a PDF. Reorder, rotate, duplicate, crop, number and extract pages. Add text, highlights, drawings, images and a **visual signature**. Page previews require Poppler. **Save copy…** preserves your originals. [PDF editor guide](docs/conversions.en.md#pdf-editor).
+
 Open **Edit…** beside an image to crop, resize and create a canvas with a custom background, resolution and position. Export PNG, JPEG, WebP or PDF with a preview and actual byte size: saving writes the same prepared bytes without overwriting existing files. JPEG/WebP offer adjustable quality and a size limit; **300 kB = 300000 bytes**. Further dimension reduction is optional; an impossible limit prevents saving.
 
 Lay out images, text written in **New sheet…** or UTF-8 TXT on **A4/A5** without external engines. In **Profiles**, create, edit, duplicate, rename or delete up to **32 recipes**, with **8 in Convert to**. Choose each profile's allowed inputs, output folder and default status; import and export JSON recipes without including sample images or text. **PDF Merge** profiles open page ordering with their saved settings and require at least two files. [Editor and profiles guide](docs/image-editor-profiles.en.md).
@@ -51,7 +53,7 @@ The GitHub distribution requires **Windows 10 build 19041 or later, x64**. The [
 
 Check the packages against `SHA256SUMS.txt` from the same release. The executable names remain `the-converter.exe` and `the-converter-cli.exe`; some earlier releases display the name The Converter.
 
-**Native images, images to PDF and operations on existing PDFs work immediately.** Configure the [optional engines](#optional-engines) for other conversions: the setup neither includes nor downloads them. Python, Node and Rust are not required to run the app.
+**Native images, images to PDF, PDF compression, splitting and merging work immediately.** Configure the [optional engines](#optional-engines) for other conversions: the setup neither includes nor downloads them. Python, Node and Rust are not required to run the app.
 
 The first normal launch of the main window offers an **engine setup wizard**. Missing engines are preselected; review your choices and confirm the download. Engines install **one at a time**. **Skip** continues without installing; reopen the wizard from **Settings → Conversion engines → Setup wizard**. LibreOffice remains a separate installation.
 
@@ -137,7 +139,7 @@ Recognized text stays on your PC. Review it for errors: OCR does not recreate th
 
 ### Audio/video timeline and transcription
 
-**Edit…** beside an audio or video opens a single track with a source waveform and frame strip. Drag the start/end handles or use numeric times and the keyboard; adjust gain from **−60 to +20 dB** or mute. **Save as…** converts only that file to a new destination; **Use these settings** returns trimming and options to the active settings. You can save the recipe as a profile. Previews show the source before effects; the editor has no playback or multitrack editing.
+**Edit…** beside an audio or video opens a single track with a source waveform and frame strip. Drag the start/end handles or use numeric times and the keyboard; adjust gain from **−60 to +20 dB** or mute. **Save as…** converts only that file to a new destination; **Use these settings** returns trimming and options to the active settings. You can save the recipe as a profile. The waveform and frames show the source. In development builds, **Play**, **Pause** and **Loop selection** let you listen to the trim and audio adjustments on Windows with FFmpeg. Seek within the selection without moving the trim handles.
 
 To transcribe, enable **TXT** in **Settings → Output formats → Raw**, then select TXT for audio/video. It requires **FFmpeg and Whisper + Tiny multilingual**, downloaded on request; no account, API key or cloud service is needed. TXT mode in the editor applies only trimming and recognition settings, without gain or encoder options. Language defaults to automatic detection; choose Italian, English or another supported Whisper code and configure threads. Profiles retain these parameters without the recording or transcript content.
 

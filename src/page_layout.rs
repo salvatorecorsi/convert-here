@@ -299,7 +299,7 @@ impl PreparedPageDocument {
     }
 }
 
-fn font_bytes() -> Result<&'static [u8]> {
+pub(crate) fn font_bytes() -> Result<&'static [u8]> {
     static FONT: OnceLock<Option<Vec<u8>>> = OnceLock::new();
     FONT.get_or_init(|| {
         eframe::egui::FontDefinitions::default()
@@ -722,28 +722,7 @@ pub fn prepare(
                         "The document exceeds one million characters"
                     )
                 );
-                if glyphs.contains_key(&character) {
-                    continue;
-                }
-                let gid = face.glyph_index(character).filter(|gid| gid.0 != 0).with_context(|| crate::trf!("Il font incorporato non supporta il carattere U+{:04X}; il testo non è stato esportato", "The embedded font does not support character U+{:04X}; the text was not exported", character as u32))?;
-                let cid = u16::try_from(glyphs.len() + 1).context(tr(
-                    "Troppi caratteri diversi nel documento",
-                    "The document contains too many distinct characters",
-                ))?;
-                let advance = face.glyph_hor_advance(gid).context(tr(
-                    "Metriche del carattere non disponibili",
-                    "Character metrics are not available",
-                ))? as f32
-                    / face.units_per_em() as f32
-                    * settings.font_size_pt;
-                glyphs.insert(
-                    character,
-                    FontGlyph {
-                        cid,
-                        gid: gid.0,
-                        advance,
-                    },
-                );
+                register_glyph(&face, &mut glyphs, character, settings.font_size_pt)?;
             }
             texts.insert(index, text);
         }
@@ -814,6 +793,68 @@ pub fn prepare(
 
 fn real(value: f32) -> Object {
     Object::Real(value)
+}
+
+fn register_glyph(
+    face: &ttf_parser::Face<'_>,
+    glyphs: &mut BTreeMap<char, FontGlyph>,
+    character: char,
+    size: f32,
+) -> Result<()> {
+    if glyphs.contains_key(&character) {
+        return Ok(());
+    }
+    let gid = face.glyph_index(character).filter(|gid| gid.0 != 0).with_context(|| crate::trf!("Il font incorporato non supporta il carattere U+{:04X}; il testo non è stato esportato", "The embedded font does not support character U+{:04X}; the text was not exported", character as u32))?;
+    let cid = u16::try_from(glyphs.len() + 1).context(tr(
+        "Troppi caratteri diversi nel documento",
+        "The document contains too many distinct characters",
+    ))?;
+    let advance = face.glyph_hor_advance(gid).context(tr(
+        "Metriche del carattere non disponibili",
+        "Character metrics are not available",
+    ))? as f32
+        / face.units_per_em() as f32
+        * size;
+    glyphs.insert(
+        character,
+        FontGlyph {
+            cid,
+            gid: gid.0,
+            advance,
+        },
+    );
+    Ok(())
+}
+
+pub(crate) type OverlayFont = (lopdf::ObjectId, BTreeMap<char, u16>);
+
+/// Share the page composer's Unicode font, metrics and ToUnicode map with the editor.
+pub(crate) fn overlay_font(
+    doc: &mut Document,
+    characters: impl Iterator<Item = char>,
+) -> Result<Option<OverlayFont>> {
+    let face = ttf_parser::Face::parse(font_bytes()?, 0).map_err(|_| {
+        anyhow::anyhow!(tr("Font PDF non leggibile", "The PDF font cannot be read"))
+    })?;
+    let mut glyphs = BTreeMap::new();
+    for (index, character) in characters.enumerate() {
+        ensure!(
+            index < MAX_GLYPHS,
+            tr(
+                "Il documento supera un milione di caratteri",
+                "The document exceeds one million characters"
+            )
+        );
+        register_glyph(&face, &mut glyphs, character, 1.0)?;
+    }
+    if glyphs.is_empty() {
+        return Ok(None);
+    }
+    let id = embed_font(doc, &face, &glyphs)?;
+    Ok(Some((
+        id,
+        glyphs.into_iter().map(|(c, g)| (c, g.cid)).collect(),
+    )))
 }
 
 fn embed_font(
