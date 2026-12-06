@@ -552,7 +552,7 @@ impl ImageEditor {
                         }
                         if changed { self.changed(); }
                         theme::setting_card(ui,tr("Profilo","Profile"), |ui| {
-                            let name = ui.add(egui::TextEdit::singleline(&mut self.profile_name).hint_text(tr("Nome del profilo","Profile name")).char_limit(40).desired_width(f32::INFINITY));
+                            let name = theme::editor_profile_name(ui, &mut self.profile_name);
                             ui.checkbox(&mut self.profile_menu,tr("Mostra in Converti in","Show in Convert to"));
                             let ready = !self.profile_name.trim().is_empty();
                             let save = theme::primary_save(ui.ctx(), if self.profile_id.is_some() {tr("Aggiorna profilo","Update profile")} else {tr("Salva profilo","Save profile")}).min_size(egui::vec2(ui.available_width(),32.));

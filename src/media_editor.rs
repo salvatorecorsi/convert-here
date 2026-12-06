@@ -74,6 +74,8 @@ impl Selection {
 
 #[derive(Default)]
 struct Timeline {
+    #[cfg(windows)]
+    focus_id: Option<egui::Id>,
     active: Option<Handle>,
     selected_end: bool,
     playhead: Option<f64>,
@@ -100,6 +102,10 @@ impl Timeline {
             egui::vec2(ui.available_width().max(180.0), height),
             egui::Sense::click_and_drag(),
         );
+        #[cfg(windows)]
+        {
+            self.focus_id = Some(response.id);
+        }
         let content = rect.shrink2(egui::vec2(12.0, 18.0));
         let colors = theme::palette(ui.ctx());
         let x = |time: f64| content.left() + (time / selection.duration) as f32 * content.width();
@@ -307,12 +313,15 @@ impl Timeline {
                 if input.key_pressed(egui::Key::End) {
                     selection.set(selected, selection.duration);
                 }
-                if input.key_pressed(egui::Key::Space) {
+                if input.events.iter().any(|event| matches!(event,
+                    egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, modifiers, .. }
+                        if modifiers.is_none()
+                )) {
                     self.selected_end = !self.selected_end;
                 }
             });
         }
-        response.on_hover_text(tr("Trascina i bordi o spostali con le frecce di 0,1 s. Con Maiusc sposti di 1 s, con Alt di 0,01 s. Spazio cambia bordo.", "Drag the edges or move them with the arrows by 0.1 s. Shift moves by 1 s, Alt by 0.01 s. Space switches edges."));
+        response.on_hover_text(tr("Trascina i bordi o spostali con le frecce di 0,1 s. Con Maiusc sposti di 1 s, con Alt di 0,01 s. Invio cambia bordo.", "Drag the edges or move them with the arrows by 0.1 s. Shift moves by 1 s, Alt by 0.01 s. Enter switches edges."));
         *selection != before
     }
 }
@@ -320,6 +329,7 @@ impl Timeline {
 #[cfg(windows)]
 #[derive(Default)]
 struct Transport {
+    play_id: Option<egui::Id>,
     player: Option<media_preview::Playback>,
     position: f64,
     playing: bool,
@@ -356,7 +366,48 @@ impl Transport {
         }
     }
 
-    fn controls(&mut self, ui: &mut egui::Ui, range: std::ops::Range<f64>) {
+    fn space_shortcut(&self, ui: &egui::Ui, timeline_id: Option<egui::Id>) -> bool {
+        if !ui.is_enabled() || egui::Popup::is_any_open(ui.ctx()) {
+            return false;
+        }
+        let allowed = ui.memory(|memory| {
+            let focus = memory.focused();
+            memory.top_modal_layer().is_none()
+                && (focus.is_none() || focus == timeline_id || focus == self.play_id)
+        });
+        if !allowed {
+            return false;
+        }
+        // egui also treats Space as a click on the focused button. Consume the
+        // key before drawing Play, including repeats, but toggle only once.
+        ui.input_mut(|input| {
+            let mut toggle = false;
+            input.events.retain(|event| {
+                if let egui::Event::Key {
+                    key: egui::Key::Space,
+                    pressed: true,
+                    repeat,
+                    modifiers,
+                    ..
+                } = event
+                    && modifiers.is_none()
+                {
+                    toggle |= !repeat;
+                    return false;
+                }
+                true
+            });
+            toggle
+        })
+    }
+
+    fn controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        range: std::ops::Range<f64>,
+        timeline_id: Option<egui::Id>,
+    ) {
+        let shortcut = self.space_shortcut(ui, timeline_id);
         theme::section_title(ui, tr("Ascolto", "Playback"), |ui| {
             ui.monospace(format!(
                 "{} / {}",
@@ -372,10 +423,14 @@ impl Transport {
             } else {
                 (FluentIcon::Play, tr("Riproduci", "Play"))
             };
-            if ui
+            let play = ui
                 .add_sized([114., 32.], theme::primary_button(ui.ctx(), icon, label))
-                .clicked()
-            {
+                .on_hover_text(tr(
+                    "Riproduci o metti in pausa (Spazio)",
+                    "Play or pause (Space)",
+                ));
+            self.play_id = Some(play.id);
+            if play.clicked() || shortcut {
                 if !self.playing && self.position >= range.end {
                     self.seek(range.start);
                 }
@@ -1002,12 +1057,7 @@ impl MediaEditor {
         let mut save = false;
         let mut defaults = false;
         theme::setting_card(ui, tr("Profilo", "Profile"), |ui| {
-            let name = ui.add_sized(
-                [ui.available_width(), 32.],
-                egui::TextEdit::singleline(&mut self.profile_name)
-                    .hint_text(tr("Nome del profilo", "Profile name"))
-                    .char_limit(40),
-            );
+            let name = theme::editor_profile_name(ui, &mut self.profile_name);
             ui.checkbox(
                 &mut self.profile_menu,
                 tr("Mostra in Converti in", "Show in Convert to"),
@@ -1083,8 +1133,8 @@ impl MediaEditor {
                 );
             });
             ui.weak(tr(
-                "Trascina i bordi o usa le frecce. Spazio cambia bordo.",
-                "Drag the edges or use the arrow keys. Space switches edges.",
+                "Trascina i bordi o usa le frecce. Invio cambia bordo.",
+                "Drag the edges or use the arrow keys. Enter switches edges.",
             ));
         });
         if reset {
@@ -1156,12 +1206,19 @@ impl MediaEditor {
                 .is_some_and(|preview| preview.has_audio)
                 && let Some(range) = self.play_range()
             {
-                theme::options_frame(ui, |ui| self.transport.controls(ui, range));
+                theme::options_frame(ui, |ui| {
+                    self.transport.controls(ui, range, self.timeline.focus_id)
+                });
                 self.timeline.playhead = Some(self.transport.position);
             }
             self.range_controls(ui);
         });
-        if self.selection.is_some() {
+        if self.timeline.playhead.is_some() {
+            ui.weak(tr(
+                "Spazio per riprodurre o mettere in pausa.",
+                "Press Space to play or pause.",
+            ));
+        } else if self.selection.is_some() {
             ui.weak(tr(
                 "La timeline mostra il file originale.",
                 "The timeline shows the original file.",
@@ -1432,7 +1489,7 @@ mod tests {
         };
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                transport.controls(ui, 0.03..1.5);
+                transport.controls(ui, 0.03..1.5, None);
             });
         });
         assert_eq!(transport.position, position);
@@ -1444,6 +1501,72 @@ mod tests {
         assert!(transport.looping);
         assert_eq!(transport.position, 0.03);
         assert!(transport.restart_at.is_none());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn space_controls_playback_once_per_press_and_keeps_spaces_in_names() {
+        let ctx = egui::Context::default();
+        theme::configure(&ctx);
+        let mut transport = Transport {
+            position: 0.5,
+            looping: true,
+            ..Default::default()
+        };
+        let timeline = egui::Id::new("test-timeline");
+        let mut name = String::new();
+        let mut name_id = None;
+        let mut frame = |transport: &mut Transport, events, focus: Option<egui::Id>| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                if let Some(id) = focus {
+                    ctx.memory_mut(|m| m.request_focus(id));
+                }
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    name_id = Some(theme::editor_profile_name(ui, &mut name).id);
+                    transport.controls(ui, 0.1..1.5, Some(timeline));
+                    ui.interact(
+                        ui.available_rect_before_wrap(),
+                        timeline,
+                        egui::Sense::click_and_drag(),
+                    );
+                });
+            });
+            name_id
+        };
+        let space = |pressed| egui::Event::Key {
+            key: egui::Key::Space,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let name_id = frame(&mut transport, vec![], None);
+        frame(&mut transport, vec![space(true)], None);
+        assert!(transport.playing);
+        let play_id = transport.play_id;
+        frame(&mut transport, vec![space(true), space(false)], play_id);
+        assert!(transport.playing, "holding Space must not pause the player");
+        frame(
+            &mut transport,
+            vec![space(true), space(false)],
+            Some(timeline),
+        );
+        assert!(!transport.playing);
+        assert_eq!(transport.position, 0.5);
+        assert!(transport.looping);
+        frame(&mut transport, vec![space(true), space(false)], play_id);
+        assert!(transport.playing);
+        frame(
+            &mut transport,
+            vec![space(true), egui::Event::Text(" ".into()), space(false)],
+            name_id,
+        );
+        assert!(transport.playing);
+        assert_eq!(name, " ");
     }
 
     fn timeline_frame(
@@ -1537,6 +1660,13 @@ mod tests {
         timeline_frame(
             &ctx,
             vec![key(egui::Key::Space)],
+            &mut timeline,
+            &mut selection,
+        );
+        assert!(!timeline.selected_end);
+        timeline_frame(
+            &ctx,
+            vec![key(egui::Key::Enter)],
             &mut timeline,
             &mut selection,
         );

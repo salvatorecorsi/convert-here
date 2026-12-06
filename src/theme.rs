@@ -437,6 +437,17 @@ pub fn editor_filename(ui: &mut egui::Ui, input: &std::path::Path) {
         .on_hover_text(the_converter::platform::display_path(input));
 }
 
+pub fn editor_profile_name(ui: &mut egui::Ui, name: &mut String) -> egui::Response {
+    ui.add_sized(
+        [ui.available_width(), 32.],
+        egui::TextEdit::singleline(name)
+            .hint_text(the_converter::i18n::tr("Nome del profilo", "Profile name"))
+            .vertical_align(egui::Align::Center)
+            .margin(egui::Margin::symmetric(10, 2))
+            .char_limit(40),
+    )
+}
+
 pub fn editor_slider(
     ui: &mut egui::Ui,
     width: f32,
