@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 use the_converter::{
     i18n::tr,
     pdf_forms::{Field, FieldKind},
+    pdf_ocr::Line,
     pdf_text::TextRun,
+    tools::{ToolPaths, executable_available},
     trf,
 };
 
@@ -18,6 +20,9 @@ pub(super) enum Items {
 pub(super) struct Panel {
     pub source: (usize, u32),
     items: Items,
+    pub ocr: Option<Vec<Line>>,
+    pub(super) language: &'static str,
+    scan_requested: bool,
     values: Vec<String>,
     search: String,
     replacement: String,
@@ -33,6 +38,11 @@ pub(super) enum Request {
     #[default]
     None,
     Page(u32),
+    Install {
+        poppler: bool,
+        tesseract: bool,
+    },
+    Scan(String),
     Apply(BTreeMap<usize, String>),
     Cancel,
 }
@@ -48,6 +58,9 @@ impl Panel {
         Self {
             source,
             items,
+            ocr: None,
+            language: "ita+eng",
+            scan_requested: false,
             values,
             search: String::new(),
             replacement: String::new(),
@@ -59,60 +72,75 @@ impl Panel {
         }
     }
 
+    pub fn from_ocr(source: (usize, u32), lines: Vec<Line>) -> Self {
+        let mut panel = Self::new(source, Items::Text(Vec::new()));
+        panel.values = lines.iter().map(|line| line.text.clone()).collect();
+        panel.ocr = Some(lines);
+        panel
+    }
+
     pub fn is_form(&self) -> bool {
         matches!(self.items, Items::Form(_))
     }
 
     pub fn targets(&mut self, ui: &mut egui::Ui, view: crate::pdf_canvas::View, page: u32) {
-        let Items::Form(fields) = &self.items else {
-            return;
-        };
-        for (idx, field) in fields.iter().enumerate().filter(|(_, f)| !f.read_only) {
-            for (n, &(_, bounds)) in field
-                .locations
-                .iter()
-                .enumerate()
-                .filter(|(_, (p, _))| *p == page)
-            {
-                let rect = view.bounds(bounds);
-                if !ui.is_rect_visible(rect) {
-                    continue;
-                }
-                let response = ui
-                    .interact(
-                        rect,
-                        ui.id().with(("pdf-widget", idx, n)),
-                        egui::Sense::click(),
-                    )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(&field.name);
-                let active = self.active == Some(idx) || response.hovered();
-                ui.painter().rect_stroke(
+        let accent = theme::palette(ui.ctx()).accent;
+        let mut target = |idx: usize, n: usize, bounds, label: &str| {
+            let rect = view.bounds(bounds);
+            if !ui.is_rect_visible(rect) {
+                return;
+            }
+            let response = ui
+                .interact(
                     rect,
-                    2.,
-                    egui::Stroke::new(
-                        if active { 2.0_f32 } else { 1. },
-                        egui::Color32::from_rgba_unmultiplied(
-                            0,
-                            95,
-                            184,
-                            if active { 240 } else { 110 },
-                        ),
-                    ),
-                    egui::StrokeKind::Inside,
-                );
-                if response.clicked() {
-                    self.search.clear();
-                    self.batch = idx / BATCH;
-                    self.focus = Some(idx);
-                    self.active = Some(idx);
-                    ui.ctx().request_repaint();
+                    ui.id().with(("pdf-widget", idx, n)),
+                    egui::Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(label);
+            let active = self.active == Some(idx) || response.hovered();
+            ui.painter().rect_stroke(
+                rect,
+                2.,
+                egui::Stroke::new(
+                    if active { 2.0_f32 } else { 1. },
+                    if active {
+                        accent
+                    } else {
+                        accent.gamma_multiply(0.42)
+                    },
+                ),
+                egui::StrokeKind::Inside,
+            );
+            if response.clicked() {
+                self.search.clear();
+                self.batch = idx / BATCH;
+                self.focus = Some(idx);
+                self.active = Some(idx);
+                ui.ctx().request_repaint();
+            }
+        };
+        if let Some(lines) = &self.ocr {
+            if page == self.source.1 {
+                for (idx, line) in lines.iter().enumerate() {
+                    target(idx, 0, line.rect, &self.values[idx]);
+                }
+            }
+        } else if let Items::Form(fields) = &self.items {
+            for (idx, field) in fields.iter().enumerate().filter(|(_, f)| !f.read_only) {
+                for (n, &(p, bounds)) in field.locations.iter().enumerate() {
+                    if p == page {
+                        target(idx, n, bounds, &field.name);
+                    }
                 }
             }
         }
     }
 
     fn original(&self, index: usize) -> &str {
+        if let Some(lines) = &self.ocr {
+            return &lines[index].text;
+        }
         match &self.items {
             Items::Text(runs) => &runs[index].text,
             Items::Form(fields) => &fields[index].value,
@@ -131,6 +159,7 @@ impl Panel {
         if self.search.is_empty() || self.is_form() {
             return;
         }
+        self.scan_requested = false;
         // Validate the whole batch first to avoid partial changes and unbounded expansion.
         let mut total = 0usize;
         let mut matches = Vec::new();
@@ -165,7 +194,151 @@ impl Panel {
         self.error = None;
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, page_number: usize) -> Request {
+    fn scan_controls(&mut self, ui: &mut egui::Ui, tools: &ToolPaths, request: &mut Request) {
+        let languages = [
+            ("ita+eng", tr("Italiano e inglese", "Italian and English")),
+            ("ita", tr("Italiano", "Italian")),
+            ("eng", tr("Inglese", "English")),
+        ];
+        ui.label(tr("Lingua del testo", "Text language"));
+        egui::ComboBox::from_id_salt("pdf-ocr-language")
+            .selected_text(
+                languages
+                    .iter()
+                    .find(|(code, _)| *code == self.language)
+                    .map_or(languages[0].1, |(_, label)| *label),
+            )
+            .width(ui.available_width())
+            .show_ui(ui, |ui| {
+                for (code, label) in languages {
+                    if ui
+                        .selectable_value(&mut self.language, code, label)
+                        .changed()
+                    {
+                        self.error = None;
+                    }
+                }
+            });
+        let poppler = !tools.pdftoppm.as_deref().is_some_and(executable_available);
+        let tesseract = !tools.tesseract.as_deref().is_some_and(executable_available);
+        let (icon, label) = match (poppler, tesseract) {
+            (true, true) => (
+                FluentIcon::Download,
+                tr(
+                    "Installa Poppler e Tesseract",
+                    "Install Poppler and Tesseract",
+                ),
+            ),
+            (true, false) => (
+                FluentIcon::Download,
+                tr("Installa Poppler", "Install Poppler"),
+            ),
+            (false, true) => (
+                FluentIcon::Download,
+                tr("Installa Tesseract OCR", "Install Tesseract OCR"),
+            ),
+            (false, false) => (FluentIcon::Document, tr("Scansiona pagina", "Scan page")),
+        };
+        if poppler || tesseract {
+            ui.weak(tr(
+                "Installa i componenti mancanti per scansionare la pagina sul tuo computer.",
+                "Install the missing tools to scan this page on your computer.",
+            ));
+        }
+        let action = theme::primary_button(ui.ctx(), icon, label)
+            .min_size(egui::vec2(ui.available_width(), 32.));
+        if ui.add(action).clicked() {
+            self.error = None;
+            *request = if poppler || tesseract {
+                Request::Install { poppler, tesseract }
+            } else {
+                self.scan_requested = true;
+                Request::Scan(self.language.to_owned())
+            };
+        }
+        if !poppler && !tesseract && self.scan_requested && self.error.is_some() {
+            ui.weak(tr(
+                "Se mancano i dati della lingua, scegli un’altra lingua o reinstalla Tesseract.",
+                "If language data is missing, choose another language or reinstall Tesseract.",
+            ));
+            if ui
+                .button(tr("Reinstalla Tesseract OCR", "Reinstall Tesseract OCR"))
+                .clicked()
+            {
+                *request = Request::Install {
+                    poppler: false,
+                    tesseract: true,
+                };
+            }
+        }
+    }
+
+    fn search_controls(&mut self, ui: &mut egui::Ui) {
+        let form = self.is_form();
+        let title = if form {
+            tr("Campi del modulo", "Form fields")
+        } else if self.ocr.is_some() {
+            tr("Testo riconosciuto", "Recognized text")
+        } else {
+            tr("Testo della pagina", "Page text")
+        };
+        theme::setting_card(ui, title, |ui| {
+            if form {
+                ui.weak(tr(
+                    "Seleziona un campo nella pagina o nell’elenco. L’asterisco indica i campi obbligatori.",
+                    "Choose a field on the page or in the list. An asterisk marks required fields.",
+                ));
+            } else if self.ocr.is_some() {
+                ui.weak(tr(
+                    "Seleziona una riga nella pagina. Solo le righe corrette avranno uno sfondo bianco. L’originale resta nel PDF sotto la correzione.",
+                    "Select a line on the page. Only corrected lines get a white background. The original remains in the PDF underneath.",
+                ));
+                let copy = theme::button_text(
+                    FluentIcon::Copy,
+                    tr("Copia tutto il testo", "Copy all text"),
+                    theme::palette(ui.ctx()).text,
+                );
+                if ui.button(copy).clicked() {
+                    ui.ctx().copy_text(self.values.join("\n"));
+                }
+            } else {
+                ui.weak(tr(
+                    "Il testo mantiene la sua posizione. Controlla la spaziatura dopo aver applicato le modifiche.",
+                    "Text keeps its original position. Check spacing after applying your changes.",
+                ));
+            }
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.search)
+                        .desired_width(f32::INFINITY)
+                        .hint_text(if form {
+                            tr("Cerca un campo", "Find a field")
+                        } else {
+                            tr("Cerca nel testo originale", "Find in original text")
+                        })
+                        .char_limit(500),
+                )
+                .changed()
+            {
+                self.batch = 0;
+                self.error = None;
+            }
+            if !form && !self.search.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.;
+                    ui.add(egui::TextEdit::singleline(&mut self.replacement)
+                        .desired_width((ui.available_width() - 150.).max(70.))
+                        .hint_text(tr("Sostituisci con","Replace with")).char_limit(5000));
+                    if ui.button(tr("Sostituisci tutti","Replace all")).on_hover_text(tr(
+                        "Sostituisce le corrispondenze esatte sulla pagina, distinguendo maiuscole e minuscole.",
+                        "Replaces exact, case-sensitive matches on this page."
+                    )).clicked() { self.replace(); }
+                });
+            }
+        });
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, page_number: usize, tools: &ToolPaths) -> Request {
         let mut request = Request::None;
         let colors = theme::palette(ui.ctx());
         let form = self.is_form();
@@ -174,87 +347,15 @@ impl Panel {
         } else {
             tr("Modifica testo", "Edit text")
         };
-        ui.label(theme::heading(title, theme::SUBTITLE));
-        if self.values.is_empty() {
-            ui.label(if form {
-                tr("Nessun campo compilabile. Per scrivere sulla pagina usa Testo.", "No fillable fields. Use Text to write on the page.")
-            } else {
-                tr("Nessun testo modificabile su questa pagina. Le scansioni e alcuni caratteri codificati richiedono l’OCR o il documento sorgente.", "No editable text on this page. Scans and some encodings require OCR or the original document.")
-            });
-            if ui.button(tr("Chiudi", "Close")).clicked() {
-                return Request::Cancel;
-            }
-            return request;
-        }
-        if form {
-            ui.weak(tr(
-                "Clicca su un campo nell’anteprima o sceglilo qui. L’asterisco indica i campi obbligatori.",
-                "Click a field in the preview or choose it here. An asterisk marks required fields.",
-            ));
-        } else {
-            ui.weak(trf!("Pagina {page_number} · Modifica i frammenti nella loro posizione originale. Controlla la spaziatura dopo Applica.","Page {page_number} · Edit fragments in their original position. Check spacing after applying."));
-        }
-        if ui
-            .add(
-                egui::TextEdit::singleline(&mut self.search)
-                    .desired_width(f32::INFINITY)
-                    .hint_text(if form {
-                        tr("Cerca un campo", "Find a field")
-                    } else {
-                        tr("Cerca nel testo originale", "Find in original text")
-                    })
-                    .char_limit(500),
-            )
-            .changed()
-        {
-            self.batch = 0;
-            self.error = None;
-        }
-        if !form && !self.search.is_empty() {
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.replacement).desired_width((ui.available_width()-130.).max(84.))
-                    .hint_text(tr("Sostituisci con","Replace with")).char_limit(5000));
-                if ui.button(tr("Sostituisci tutti","Replace all")).on_hover_text(tr(
-                    "Sostituisce le corrispondenze esatte sulla pagina, distinguendo maiuscole e minuscole.",
-                    "Replaces exact, case-sensitive matches on this page."
-                )).clicked(){self.replace();}
-            });
-        }
-        let q = self.search.to_lowercase();
-        let filtered: Vec<_> = (0..self.values.len())
-            .filter(|&i| {
-                q.is_empty()
-                    || match &self.items {
-                        Items::Text(r) => r[i].text.to_lowercase().contains(&q),
-                        Items::Form(f) => f[i].name.to_lowercase().contains(&q),
-                    }
-            })
-            .collect();
-        let pages = filtered.len().div_ceil(BATCH).max(1);
-        self.batch = self.batch.min(pages - 1);
-        let count = self.changed().count();
         ui.horizontal(|ui| {
-            ui.weak(trf!(
-                "{} risultati · {count} modifiche",
-                "{} results · {count} changes",
-                filtered.len()
-            ));
-            if pages > 1 {
-                if ui
-                    .add_enabled(self.batch > 0, egui::Button::new("‹"))
-                    .clicked()
-                {
-                    self.batch -= 1;
-                }
-                ui.label(format!("{}/{}", self.batch + 1, pages));
-                if ui
-                    .add_enabled(self.batch + 1 < pages, egui::Button::new("›"))
-                    .clicked()
-                {
-                    self.batch += 1;
-                }
-            }
+            ui.label(theme::heading(title, theme::SUBTITLE));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.weak(trf!("Pagina {page_number}", "Page {page_number}"));
+            });
         });
+        let escape = ui.memory(|m| m.allows_interaction(ui.layer_id()))
+            && !egui::Popup::is_any_open(ui.ctx())
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         if let Some(error) = &self.error {
             egui::ScrollArea::vertical()
                 .id_salt("pdf-edit-error")
@@ -263,88 +364,199 @@ impl Panel {
                     ui.colored_label(colors.error, error);
                 });
         }
-        let height = (ui.available_height() - 58.).max(95.);
+        if self.values.is_empty() {
+            egui::ScrollArea::vertical()
+                .id_salt("pdf-empty-content")
+                .max_height((ui.available_height() - 46.).max(90.))
+                .show(ui, |ui| {
+                    if form {
+                        theme::setting_card(ui, tr("Campi del modulo", "Form fields"), |ui| {
+                            ui.label(tr(
+                                "Nessun campo compilabile. Per scrivere sulla pagina scegli Aggiungi elemento e poi Testo.",
+                                "No fillable fields. To write on this page, choose Add element, then Text.",
+                            ));
+                        });
+                    } else {
+                        theme::setting_card(ui, tr("Riconoscimento testo (OCR)", "Text recognition (OCR)"), |ui| {
+                            ui.label(tr(
+                                "Questa pagina non contiene testo modificabile direttamente. Usa l’OCR per riconoscere le righe, copiarle o correggerle.",
+                                "This page has no directly editable text. Use OCR to recognize, copy or correct lines.",
+                            ));
+                            self.scan_controls(ui, tools, &mut request);
+                        });
+                    }
+                });
+            if ui
+                .add_sized(
+                    [ui.available_width(), 32.],
+                    egui::Button::new(tr("Chiudi", "Close")),
+                )
+                .clicked()
+                || escape
+            {
+                return Request::Cancel;
+            }
+            return request;
+        }
+        self.search_controls(ui);
+        let q = self.search.to_lowercase();
+        let filtered: Vec<_> = (0..self.values.len())
+            .filter(|&i| {
+                q.is_empty()
+                    || match &self.items {
+                        Items::Text(_) => self.original(i).to_lowercase().contains(&q),
+                        Items::Form(f) => f[i].name.to_lowercase().contains(&q),
+                    }
+            })
+            .collect();
+        let pages = filtered.len().div_ceil(BATCH).max(1);
+        self.batch = self.batch.min(pages - 1);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.;
+            if filtered.len() == 1 {
+                ui.weak(tr("1 risultato", "1 result"));
+            } else {
+                ui.weak(trf!("{} risultati", "{} results", filtered.len()));
+            }
+            if pages > 1 {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(self.batch + 1 < pages, egui::Button::new("›"))
+                        .on_hover_text(tr("Risultati successivi", "Next results"))
+                        .clicked()
+                    {
+                        self.batch += 1;
+                    }
+                    ui.label(format!("{}/{}", self.batch + 1, pages));
+                    if ui
+                        .add_enabled(self.batch > 0, egui::Button::new("‹"))
+                        .on_hover_text(tr("Risultati precedenti", "Previous results"))
+                        .clicked()
+                    {
+                        self.batch -= 1;
+                    }
+                });
+            }
+        });
+        let height = (ui.available_height() - 54.).max(60.);
         egui::ScrollArea::vertical()
-            .id_salt(("pdf-content-list", self.source, self.batch, form))
+            .id_salt((
+                "pdf-content-list",
+                self.source,
+                self.batch,
+                form,
+                self.ocr.is_some(),
+            ))
             .max_height(height)
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                if !form {
+                    // Preserve row positions when the first keystroke creates a draft.
+                    ui.add_enabled_ui(!self.dirty(), |ui| {
+                        theme::options_frame(ui, |ui| {
+                            egui::CollapsingHeader::new(theme::heading(
+                                tr("Riconoscimento testo (OCR)", "Text recognition (OCR)"),
+                                theme::BODY,
+                            ))
+                            .id_salt(("pdf-ocr-controls", self.source, self.ocr.is_some()))
+                            .show(ui, |ui| self.scan_controls(ui, tools, &mut request));
+                        });
+                    })
+                    .response
+                    .on_disabled_hover_text(tr(
+                        "Applica o annulla le modifiche prima di avviare l’OCR.",
+                        "Apply or cancel your changes before starting OCR.",
+                    ));
+                }
                 for &i in filtered.iter().skip(self.batch * BATCH).take(BATCH) {
                     let focus = self.focus == Some(i);
                     let row = ui.push_id(i, |ui| {
-                        ui.separator();
-                        let changed = self.values[i] != self.original(i);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 5.;
-                            if changed
-                                && ui
-                                    .small_button(theme::icon(FluentIcon::Refresh, 12.))
-                                    .on_hover_text(tr("Ripristina", "Reset"))
-                                    .clicked()
-                            {
-                                self.values[i] = self.original(i).to_owned();
-                            }
+                        theme::options_frame(ui, |ui| {
+                            let changed = self.values[i] != self.original(i);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.;
+                                if changed
+                                    && ui
+                                        .small_button(theme::icon(FluentIcon::Refresh, 12.))
+                                        .on_hover_text(tr("Ripristina", "Reset"))
+                                        .clicked()
+                                {
+                                    self.values[i] = self.original(i).to_owned();
+                                }
+                                match &self.items {
+                                    Items::Text(runs) => {
+                                        let label = if self.ocr.is_some() {
+                                            trf!("Riga {}", "Line {}", i + 1)
+                                        } else {
+                                            let run = &runs[i];
+                                            format!("{} · {} · {:.1} pt", i + 1, run.font, run.size)
+                                        };
+                                        ui.add(
+                                            egui::Label::new(
+                                                theme::heading(label, theme::BODY).color(
+                                                    if changed || self.active == Some(i) {
+                                                        colors.accent
+                                                    } else {
+                                                        colors.text
+                                                    },
+                                                ),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(self.original(i));
+                                    }
+                                    Items::Form(fields) => {
+                                        let f = &fields[i];
+                                        if let Some(&p) = f.pages.first()
+                                            && ui.small_button(trf!("Pag. {p}", "P. {p}")).clicked()
+                                        {
+                                            request = Request::Page(p);
+                                        }
+                                        let label = if f.required {
+                                            format!("{} *", f.name)
+                                        } else {
+                                            f.name.clone()
+                                        };
+                                        ui.add(
+                                            egui::Label::new(RichText::new(label).strong().color(
+                                                if changed || self.active == Some(i) {
+                                                    colors.accent
+                                                } else {
+                                                    colors.text
+                                                },
+                                            ))
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(&f.name);
+                                    }
+                                }
+                            });
                             match &self.items {
-                                Items::Text(runs) => {
-                                    let run = &runs[i];
-                                    let label =
-                                        format!("{} · {} · {:.1} pt", i + 1, run.font, run.size);
-                                    ui.add(
-                                        egui::Label::new(RichText::new(label).small().color(
-                                            if changed {
-                                                colors.accent
-                                            } else {
-                                                colors.secondary
-                                            },
-                                        ))
-                                        .truncate(),
-                                    )
-                                    .on_hover_text(&run.text);
+                                Items::Text(_) => {
+                                    let response = ui.add(
+                                        egui::TextEdit::singleline(&mut self.values[i])
+                                            .id_salt("pdf-line")
+                                            .desired_width(f32::INFINITY)
+                                            .char_limit(100_000),
+                                    );
+                                    if focus {
+                                        response.request_focus();
+                                    }
+                                    if response.has_focus() {
+                                        self.active = Some(i);
+                                    }
                                 }
                                 Items::Form(fields) => {
-                                    let f = &fields[i];
-                                    if let Some(&p) = f.pages.first()
-                                        && ui.small_button(trf!("Pag. {p}", "P. {p}")).clicked()
-                                    {
-                                        request = Request::Page(p);
-                                    }
-                                    let label = if f.required {
-                                        format!("{} *", f.name)
-                                    } else {
-                                        f.name.clone()
-                                    };
-                                    ui.add(
-                                        egui::Label::new(RichText::new(label).strong().color(
-                                            if changed || self.active == Some(i) {
-                                                colors.accent
-                                            } else {
-                                                colors.text
-                                            },
-                                        ))
-                                        .truncate(),
-                                    )
-                                    .on_hover_text(&f.name);
+                                    field_input(ui, &fields[i], &mut self.values[i], focus)
                                 }
                             }
                         });
-                        match &self.items {
-                            Items::Text(_) => {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.values[i])
-                                        .desired_width(f32::INFINITY)
-                                        .char_limit(100_000),
-                                );
-                            }
-                            Items::Form(fields) => {
-                                field_input(ui, &fields[i], &mut self.values[i], focus)
-                            }
-                        }
                     });
                     if focus {
                         row.response.scroll_to_me(Some(egui::Align::Center));
                         self.focus = None;
                     }
-                    if form
+                    if (form || self.ocr.is_some())
                         && (row.response.contains_pointer()
                             && ui.input(|i| i.pointer.any_pressed()))
                     {
@@ -353,7 +565,7 @@ impl Panel {
                 }
             });
         ui.separator();
-        let escape = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let count = self.changed().count();
         if self.confirm {
             ui.horizontal_wrapped(|ui| {
                 if ui
@@ -368,10 +580,12 @@ impl Panel {
             });
         } else {
             ui.horizontal(|ui| {
-                let apply = egui::Button::new(
-                    RichText::new(tr("Applica", "Apply")).color(colors.accent_text),
-                )
-                .fill(colors.accent);
+                let label = if count > 0 {
+                    trf!("Applica ({count})", "Apply ({count})")
+                } else {
+                    tr("Applica", "Apply").into()
+                };
+                let apply = theme::primary_button(ui.ctx(), FluentIcon::Check, &label);
                 if ui.add_enabled(count > 0, apply).clicked() {
                     request = Request::Apply(
                         self.changed()
@@ -439,6 +653,7 @@ fn field_input(ui: &mut egui::Ui, field: &Field, value: &mut String, focus: bool
                 .unwrap_or(value.as_str());
             egui::ComboBox::from_id_salt("pdf-choice")
                 .selected_text(label)
+                .truncate()
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
                     for (export, label) in options {
@@ -463,6 +678,32 @@ fn field_input(ui: &mut egui::Ui, field: &Field, value: &mut String, focus: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ocr_drafts_preserve_source_coordinates_and_original_text() {
+        let lines = vec![
+            Line {
+                text: "Uno".into(),
+                rect: [1., 12., 40., 10.],
+            },
+            Line {
+                text: "Due Due".into(),
+                rect: [1., 32., 80., 10.],
+            },
+        ];
+        let mut panel = Panel::from_ocr((2, 3), lines.clone());
+        assert!(!panel.is_form());
+        assert!(!panel.dirty());
+        panel.search = "Due".into();
+        panel.replacement = "Tre".into();
+        panel.replace();
+        assert_eq!(panel.changed().collect::<Vec<_>>(), [1]);
+        assert_eq!(panel.original(1), "Due Due");
+        assert_eq!(panel.values.join("\n"), "Uno\nTre Tre");
+        assert_eq!(panel.ocr.as_ref(), Some(&lines));
+        panel.values[1] = panel.original(1).to_owned();
+        assert!(!panel.dirty());
+    }
+
     #[test]
     fn replacement_uses_stable_indices_and_originals() {
         let items = Items::Text(

@@ -2,6 +2,8 @@
 //! snapshots. Only explicit Save/Extract actions publish a document.
 #[path = "pdf_content_ui.rs"]
 mod content;
+#[path = "pdf_viewport.rs"]
+mod viewport;
 use crate::{
     pdf_canvas::Canvas,
     theme::{self, FluentIcon},
@@ -25,6 +27,7 @@ use the_converter::{
     pdf_edit::{self, EditPage, Mark, MarkKind},
     pdf_forms, pdf_preview, pdf_text, platform, trf,
 };
+use the_converter::{pdf_ocr, tools::ToolPaths};
 
 const MAX_PAGES: usize = 10_000;
 const HISTORY: usize = 50;
@@ -342,12 +345,13 @@ impl Previews {
 pub(crate) enum Action {
     Stay,
     Back,
-    Engines,
+    Install { poppler: bool, tesseract: bool },
 }
 
 enum Event {
     Added(Import),
-    Content(SourcePage, Items),
+    Content(SourcePage, Items, Option<String>),
+    Recognized(SourcePage, Vec<pdf_ocr::Line>),
     Revised(SourcePage, tempfile::NamedTempFile),
     Saved {
         path: PathBuf,
@@ -365,6 +369,8 @@ enum Dialog {
 pub(crate) struct PdfEditor {
     session: Session,
     panel: Option<Panel>,
+    tools: ToolPaths,
+    scan_cancel: Option<Arc<AtomicBool>>,
     output_dir: Option<PathBuf>,
     previews: Previews,
     canvas: Canvas,
@@ -379,20 +385,34 @@ pub(crate) struct PdfEditor {
     closing: bool,
 }
 
+fn zoom_controls(ui: &mut egui::Ui, zoom: &mut f32) {
+    if ui.button("−").clicked() {
+        *zoom = (*zoom / 1.25).max(0.5);
+    }
+    if ui
+        .button(format!("{:.0}%", 100. * *zoom))
+        .on_hover_text(tr("Adatta alla finestra", "Fit page"))
+        .clicked()
+    {
+        *zoom = 1.;
+    }
+    if ui.button("+").clicked() {
+        *zoom = (*zoom * 1.25).min(6.);
+    }
+}
+
 impl PdfEditor {
-    pub(crate) fn new(
-        paths: Vec<PathBuf>,
-        renderer: Option<PathBuf>,
-        output_dir: Option<PathBuf>,
-    ) -> Self {
+    pub(crate) fn new(paths: Vec<PathBuf>, tools: ToolPaths, output_dir: Option<PathBuf>) -> Self {
         Self {
             session: Session::default(),
             panel: None,
             output_dir,
             previews: Previews {
-                renderer,
+                renderer: tools.pdftoppm.clone(),
                 ..Default::default()
             },
+            tools,
+            scan_cancel: None,
             canvas: Canvas::default(),
             work: Some(task(move || prepare(paths, 0, MAX_PAGES).map(Event::Added))),
             dialog: None,
@@ -406,6 +426,17 @@ impl PdfEditor {
         }
     }
 
+    pub(crate) fn update_tools(&mut self, tools: &ToolPaths) {
+        self.tools = tools.clone();
+        if self.previews.renderer != tools.pdftoppm {
+            self.previews.renderer.clone_from(&tools.pdftoppm);
+            self.invalidate();
+        }
+        if let Some(panel) = &mut self.panel {
+            panel.error = None;
+        }
+    }
+
     fn receive(&mut self, ctx: &egui::Context) {
         let Some(rx) = &self.work else { return };
         let Some(event) = poll(rx) else {
@@ -413,6 +444,13 @@ impl PdfEditor {
             return;
         };
         self.work = None;
+        if self
+            .scan_cancel
+            .take()
+            .is_some_and(|c| c.load(Ordering::Relaxed))
+        {
+            return;
+        }
         match event {
             Err(e) => {
                 if let Some(panel) = &mut self.panel {
@@ -421,7 +459,14 @@ impl PdfEditor {
                     self.error = Some(e);
                 }
             }
-            Ok(Event::Content(key, mut items)) => {
+            Ok(Event::Recognized(key, lines)) => {
+                let mut result = Panel::from_ocr(key, lines);
+                if let Some(previous) = &self.panel {
+                    result.language = previous.language;
+                }
+                self.panel = Some(result);
+            }
+            Ok(Event::Content(key, mut items, warning)) => {
                 // Labels follow the displayed order, widget bounds keep their source page.
                 if let Items::Form(fields) = &mut items {
                     let order: HashMap<_, _> = self
@@ -440,7 +485,9 @@ impl PdfEditor {
                     }
                 }
                 self.canvas.deselect();
-                self.panel = Some(Panel::new(key, items));
+                let mut panel = Panel::new(key, items);
+                panel.error = warning;
+                self.panel = Some(panel);
             }
             Ok(Event::Revised(key, file)) => {
                 self.session.revise(key, file);
@@ -485,30 +532,64 @@ impl PdfEditor {
             let items = if form {
                 Items::Form(pdf_forms::inspect(&doc)?)
             } else {
-                Items::Text(pdf_text::inspect(&doc, key.1)?)
+                match pdf_text::inspect(&doc, key.1) {
+                    Ok(runs) => Items::Text(runs),
+                    Err(e) => {
+                        return Ok(Event::Content(
+                            key,
+                            Items::Text(vec![]),
+                            Some(e.to_string()),
+                        ));
+                    }
+                }
             };
-            Ok(Event::Content(key, items))
+            Ok(Event::Content(key, items, None))
         }));
     }
 
-    fn content_view(&mut self, ctx: &egui::Context) {
+    fn content_view(&mut self, ctx: &egui::Context) -> Action {
+        let mut action = Action::Stay;
         let colors = theme::palette(ctx);
         let panel = self.panel.as_mut().unwrap();
         let key = panel.source;
         let form = panel.is_form();
         let current = self.session.book.current;
         let response = egui::SidePanel::right("pdf-inspector")
-            .frame(egui::Frame::new().fill(colors.card).inner_margin(14))
+            .frame(egui::Frame::new().fill(colors.canvas).inner_margin(14))
             .min_width(345.)
             .default_width(385.)
             .max_width(ctx.content_rect().width() * 0.55)
-            .show(ctx, |ui| panel.show(ui, current + 1))
+            .show(ctx, |ui| panel.show(ui, current + 1, &self.tools))
             .inner;
         match response {
             Request::Cancel => {
                 self.panel = None;
                 ctx.request_repaint();
-                return;
+                return Action::Stay;
+            }
+            Request::Install { poppler, tesseract } => {
+                action = Action::Install { poppler, tesseract };
+            }
+            Request::Scan(language) => {
+                let snapshot = self.session.book.sources[key.0].snapshot.clone();
+                let size = self.session.book.pages[current].size;
+                let tools = self.tools.clone();
+                let cancel = Arc::new(AtomicBool::new(false));
+                self.scan_cancel = Some(cancel.clone());
+                panel.error = None;
+                self.work = Some(task(move || {
+                    let lines = pdf_ocr::recognize(
+                        snapshot.path(),
+                        key.1,
+                        size,
+                        &tools,
+                        &language,
+                        &cancel,
+                    )?;
+                    Ok(Event::Recognized(key, lines))
+                }));
+                ctx.request_repaint();
+                return Action::Stay;
             }
             Request::Page(number) => {
                 if (1..=self.session.book.pages.len()).contains(&(number as usize)) {
@@ -517,11 +598,14 @@ impl PdfEditor {
                 }
             }
             Request::Apply(changes) => {
+                let ocr = panel.ocr.clone();
                 let snapshot = self.session.book.sources[key.0].snapshot.clone();
                 self.work = Some(task(move || {
                     let file = pdf_edit::revision(snapshot.path(), |doc| {
                         if form {
                             pdf_forms::apply(doc, &changes)
+                        } else if let Some(lines) = &ocr {
+                            pdf_edit::apply_ocr(doc, key.1, lines, &changes)
                         } else {
                             pdf_text::apply(doc, key.1, &changes)
                         }
@@ -529,7 +613,7 @@ impl PdfEditor {
                     Ok(Event::Revised(key, file))
                 }));
                 ctx.request_repaint();
-                return;
+                return Action::Stay;
             }
             Request::None => {}
         }
@@ -550,20 +634,13 @@ impl PdfEditor {
                         }
                         ui.weak(format!("/ {}", book.pages.len()));
                     }
-                    if ui.button("−").clicked() {
-                        self.zoom = (self.zoom / 1.25).max(0.5);
-                    }
-                    if ui.button(format!("{:.0}%", 100. * self.zoom)).clicked() {
-                        self.zoom = 1.;
-                    }
-                    if ui.button("+").clicked() {
-                        self.zoom = (self.zoom * 1.25).min(6.);
-                    }
+                    zoom_controls(ui,&mut self.zoom);
                 });
-                ui.weak(tr(
-                    "Premi Applica per aggiornare l’anteprima.",
-                    "Apply to refresh the preview.",
-                ));
+                if panel.dirty() {
+                    ui.weak(tr("Premi Applica per aggiornare l’anteprima.", "Apply to refresh the preview."));
+                } else {
+                    ui.weak(tr("Ctrl + rotella per lo zoom. Trascina con la rotella premuta per spostarti.", "Ctrl + wheel to zoom. Hold the wheel and drag to pan."));
+                }
             });
         let page = &book.pages[book.current];
         self.previews
@@ -578,15 +655,13 @@ impl PdfEditor {
                     } else {
                         (w, h)
                     };
-                    let scale = (ui.available_width() / w)
-                        .min(ui.available_height() / h)
-                        .max(0.001)
-                        * self.zoom;
-                    egui::ScrollArea::both()
-                        .id_salt(("pdf-read-only", book.current))
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.add_space(((ui.available_height() - h * scale) / 2.).max(0.));
+                    viewport::page_view(
+                        ui,
+                        (book.current, true),
+                        page.size,
+                        page.rotation,
+                        &mut self.zoom,
+                        |ui, scale| {
                             let (_, rect) = ui.allocate_space(egui::vec2(
                                 ui.available_width().max(w * scale),
                                 h * scale,
@@ -601,12 +676,21 @@ impl PdfEditor {
                             if let Some((_, number)) = page.source {
                                 panel.targets(ui, view, number);
                             }
-                        });
+                        },
+                    );
                 } else if self.previews.renderer.is_none() {
-                    ui.label(tr(
-                        "Configura Poppler per visualizzare l’anteprima.",
-                        "Set up Poppler for page previews.",
-                    ));
+                    if ui
+                        .button(tr(
+                            "Installa Poppler per l’anteprima…",
+                            "Install Poppler for previews…",
+                        ))
+                        .clicked()
+                    {
+                        action = Action::Install {
+                            poppler: true,
+                            tesseract: false,
+                        };
+                    }
                 } else if let Some(Err(message)) =
                     self.previews.images.get(&(page.source.unwrap(), FULL))
                 {
@@ -615,6 +699,7 @@ impl PdfEditor {
                     ui.spinner();
                 }
             });
+        action
     }
 
     fn page_changed(&mut self) {
@@ -738,6 +823,7 @@ impl PdfEditor {
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
         if self.dialog.is_some()
+            || ctx.memory(|m| m.top_modal_layer().is_some())
             || self.canvas.modal_open()
             || ctx.wants_keyboard_input()
             || egui::Popup::is_any_open(ctx)
@@ -857,21 +943,10 @@ impl PdfEditor {
 
     fn header(&mut self, ui: &mut egui::Ui) -> Action {
         let mut action = Action::Stay;
-        let colors = theme::palette(ui.ctx());
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.;
-            ui.spacing_mut().button_padding.x = 9.;
-            if ui
-                .button(theme::button_text(
-                    FluentIcon::Back,
-                    tr("File", "Files"),
-                    colors.text,
-                ))
-                .clicked()
-            {
+        ui.horizontal(|ui| {
+            if theme::editor_back(ui, true, tr("Editor PDF", "PDF editor")) {
                 action = Action::Back;
             }
-            ui.label(theme::heading(tr("Editor PDF", "PDF editor"), 18.));
             ui.separator();
             if ui
                 .add_enabled(
@@ -893,32 +968,86 @@ impl PdfEditor {
             {
                 self.history(true);
             }
-            if self.session.interactive() {
-                if ui.button(theme::button_text(FluentIcon::Edit,tr("Compila modulo","Fill form"),colors.accent)).clicked(){self.open_content(true);}
-            } else if ui.button(tr("+ Aggiungi PDF", "+ Add PDF")).clicked()
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let save = theme::primary_save(ui.ctx(), tr("Salva copia…", "Save copy…"));
+                if ui.add(save).on_hover_text(tr(
+                    "Ctrl+S · Salva una copia. L’unione e l’estrazione possono rimuovere segnalibri e metadati.",
+                    "Ctrl+S · Save a copy. Merging or extracting pages can remove bookmarks and metadata."
+                )).clicked() {
+                    self.save(None);
+                }
+                let book = &self.session.book;
+                if let Some((source, _)) = book.pages[book.current].source {
+                    theme::editor_filename(ui, &book.sources[source].original);
+                }
+            });
+        });
+        action
+    }
+
+    fn tools_panel(&mut self, ui: &mut egui::Ui, page: &mut EditPage, ready: bool) -> bool {
+        let mut changed = false;
+        ui.spacing_mut().item_spacing.y = if theme::compact_options(ui.ctx()) {
+            8.
+        } else {
+            12.
+        };
+        theme::setting_card(ui, tr("Contenuto", "Content"), |ui| {
+            let size = [ui.available_width(), 34.];
+            ui.add_enabled_ui(page.source.is_some(), |ui| {
+                let edit = theme::primary_button(
+                    ui.ctx(),
+                    FluentIcon::Edit,
+                    tr("Modifica testo", "Edit text"),
+                );
+                if ui
+                    .add_sized(size, edit)
+                    .on_hover_text(tr(
+                        "Correggi il testo o riconoscilo da una scansione.",
+                        "Edit text or recognize it from a scan.",
+                    ))
+                    .clicked()
+                {
+                    self.open_content(false);
+                }
+            });
+            if self.session.interactive()
+                && ui
+                    .add_sized(size, egui::Button::new(tr("Compila modulo", "Fill form")))
+                    .clicked()
+            {
+                self.open_content(true);
+            }
+        });
+        theme::setting_card(ui, tr("Elementi", "Elements"), |ui| {
+            ui.add_enabled_ui(ready, |ui| changed |= self.canvas.toolbar(ui, page));
+        });
+        theme::setting_card(ui, tr("Pagine", "Pages"), |ui| {
+            theme::menu_button(ui, tr("Gestisci pagine", "Manage pages"), |ui| {
+                self.page_menu(ui)
+            });
+            ui.add_enabled_ui(ready, |ui| changed |= self.canvas.crop_controls(ui, page));
+            let add = theme::button_text(
+                FluentIcon::Add,
+                tr("Aggiungi PDF…", "Add PDF…"),
+                theme::palette(ui.ctx()).text,
+            );
+            if !self.session.interactive()
+                && ui
+                    .add_sized([ui.available_width(), 32.], egui::Button::new(add))
+                    .clicked()
                 && let Some(files) = rfd::FileDialog::new()
                     .add_filter("PDF", &["pdf"])
                     .pick_files()
             {
                 self.append(files);
             }
-            if ui.add_enabled(self.session.book.pages[self.session.book.current].source.is_some(),
-                egui::Button::new(tr("Modifica testo","Edit text"))).on_hover_text(tr("Correggi il testo già presente nella pagina.","Edit text already on this page.")).clicked() {
-                self.open_content(false);
-            }
-            ui.menu_button(theme::button_text(FluentIcon::ChevronDown,tr("Pagine", "Pages"),colors.text), |ui| self.page_menu(ui));
-            let save = egui::Button::new(
-                RichText::new(tr("Salva copia…", "Save copy…")).color(colors.accent_text),
-            )
-            .fill(colors.accent);
-            if ui.add(save).on_hover_text(tr(
-                "Ctrl+S · Salva una copia. L’unione e l’estrazione possono rimuovere segnalibri e metadati.",
-                "Ctrl+S · Save a copy. Merging or extracting pages can remove bookmarks and metadata."
-            )).clicked() {
-                self.save(None);
-            }
         });
-        action
+        ui.weak(tr(
+            "Ctrl + rotella per lo zoom. Tieni premuta la rotella e trascina per spostarti.",
+            "Ctrl + wheel to zoom. Hold the wheel and drag to pan.",
+        ));
+        changed
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) -> Vec<SourcePage> {
@@ -928,6 +1057,7 @@ impl PdfEditor {
         let mut visible = vec![];
         let mut select = None;
         let mut movement = None;
+        ui.label(theme::heading(tr("Pagine", "Pages"), theme::SUBTITLE));
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 5.;
             let mut n = current + 1;
@@ -1060,34 +1190,14 @@ impl PdfEditor {
 
     fn footer(&mut self, ui: &mut egui::Ui) {
         let colors = theme::palette(ui.ctx());
-        let page = &self.session.book.pages[self.session.book.current];
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 5.;
             ui.spacing_mut().button_padding = egui::vec2(8., 3.);
-            if ui.button("−").clicked() {
-                self.zoom = (self.zoom / 1.25).max(0.5);
-            }
-            if ui
-                .button(format!("{:.0}%", 100. * self.zoom))
-                .on_hover_text(tr("Adatta alla finestra", "Fit page"))
-                .clicked()
-            {
-                self.zoom = 1.;
-            }
-            if ui.button("+").clicked() {
-                self.zoom = (self.zoom * 1.25).min(6.);
-            }
+            zoom_controls(ui, &mut self.zoom);
             ui.separator();
-            let name = if let Some((source, n)) = page.source {
-                let name = self.session.book.sources[source]
-                    .original
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy();
-                trf!("{name} · pag. {n}", "{name} · p. {n}")
-            } else {
-                tr("Pagina vuota", "Blank page").to_owned()
-            };
+            let number = self.session.book.current + 1;
+            let count = self.session.book.pages.len();
+            let name = trf!("Pagina {number} di {count}", "Page {number} of {count}");
             if self.session.saved != self.session.book.version {
                 ui.colored_label(colors.accent, "●")
                     .on_hover_text(tr("Modifiche da salvare", "Unsaved changes"));
@@ -1219,7 +1329,23 @@ impl PdfEditor {
                     ui.heading(tr("Editor PDF", "PDF editor"));
                     if busy {
                         ui.spinner();
-                        ui.label(tr("Preparazione del PDF…", "Preparing PDF…"));
+                        if let Some(cancel) = &self.scan_cancel {
+                            ui.label(tr(
+                                "Riconoscimento del testo sulla pagina…",
+                                "Recognizing page text…",
+                            ));
+                            if ui
+                                .add_enabled(
+                                    !cancel.load(Ordering::Relaxed),
+                                    egui::Button::new(tr("Annulla", "Cancel")),
+                                )
+                                .clicked()
+                            {
+                                cancel.store(true, Ordering::Relaxed);
+                            }
+                        } else {
+                            ui.label(tr("Preparazione del PDF…", "Preparing PDF…"));
+                        }
                     } else {
                         if let Some(message) = &self.error {
                             ui.colored_label(colors.error, message);
@@ -1233,11 +1359,11 @@ impl PdfEditor {
             return action;
         }
         if self.panel.is_some() {
-            self.content_view(ctx);
+            action = self.content_view(ctx);
             if let Some(dialog) = self.dialog {
                 return self.modal(ctx, dialog);
             }
-            return Action::Stay;
+            return action;
         }
         self.shortcuts(ctx);
         if self.work.is_some() {
@@ -1263,7 +1389,7 @@ impl PdfEditor {
             .fill(colors.card)
             .inner_margin(egui::Margin::symmetric(14, 8));
         egui::TopBottomPanel::top("pdf-file")
-            .frame(frame)
+            .frame(theme::editor_header(ctx))
             .show(ctx, |ui| {
                 action = self.header(ui);
             });
@@ -1287,11 +1413,27 @@ impl PdfEditor {
         let texture = self.previews.texture(page.source, FULL);
         let ready = page.source.is_none() || texture.is_some();
         let mut changed = false;
-        egui::TopBottomPanel::top("pdf-tools")
-            .frame(frame)
+        let version = self.session.book.version;
+        egui::SidePanel::right("pdf-tools")
+            .exact_width(260.)
+            .resizable(false)
+            .frame(egui::Frame::new().fill(colors.canvas).inner_margin(14))
             .show(ctx, |ui| {
-                ui.add_enabled_ui(ready, |ui| changed |= self.canvas.toolbar(ui, &mut page));
+                ui.label(theme::heading(tr("Strumenti", "Tools"), theme::SUBTITLE));
+                ui.add_space(4.);
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        changed |= self.tools_panel(ui, &mut page, ready);
+                    });
             });
+        if self.work.is_some()
+            || version != self.session.book.version
+            || current != self.session.book.current
+        {
+            ctx.request_repaint();
+            return Action::Stay;
+        }
         let background = if ctx.style().visuals.dark_mode {
             Color32::from_gray(23)
         } else {
@@ -1301,17 +1443,7 @@ impl PdfEditor {
             .frame(egui::Frame::new().fill(background).inner_margin(14))
             .show(ctx, |ui| {
                 if ready {
-                    let [w, h] = page.size;
-                    let (w, h) = if page.rotation % 2 == 1 { (h, w) } else { (w, h) };
-                    let scale = (ui.available_width() / w).min(ui.available_height() / h)
-                        .max(0.001) * self.zoom;
-                    use egui::scroll_area::ScrollSource;
-                    egui::ScrollArea::both()
-                        .id_salt(("pdf-paper", current))
-                        .auto_shrink([false, false])
-                        .scroll_source(ScrollSource::SCROLL_BAR | ScrollSource::MOUSE_WHEEL)
-                        .show(ui, |ui| {
-                            ui.add_space(((ui.available_height() - h * scale) / 2.).max(0.));
+                    viewport::page_view(ui, (current,false), page.size,page.rotation, &mut self.zoom, |ui,scale| {
                             changed |= self.canvas.show(ui, &mut page, texture, scale);
                         });
                 } else {
@@ -1323,8 +1455,8 @@ impl PdfEditor {
                                 "Per vedere e annotare le pagine, configura Poppler nei motori. Puoi già organizzare ed estrarre le pagine.",
                                 "Set up Poppler in Engines to preview and annotate pages. You can already organize and extract pages.",
                             ));
-                            if ui.button(tr("Configura motori…", "Configure engines…")).clicked() {
-                                action = Action::Engines;
+                            if ui.button(tr("Installa Poppler…", "Install Poppler…")).clicked() {
+                                action = Action::Install {poppler:true,tesseract:false};
                             }
                         } else if let Some(source) = page.source
                             && let Some(Err(msg)) = self.previews.images.get(&(source, FULL))
@@ -1350,7 +1482,7 @@ impl PdfEditor {
         if !down {
             self.session.dragging = false;
         }
-        if action != Action::Stay && self.session.book.version != self.session.saved {
+        if action == Action::Back && self.session.book.version != self.session.saved {
             self.dialog = Some(Dialog::Leave(action));
             action = Action::Stay;
         }

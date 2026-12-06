@@ -17,6 +17,7 @@ pub mod page_layout;
 pub mod pdf_edit;
 pub mod pdf_forms;
 pub mod pdf_merge;
+pub mod pdf_ocr;
 pub mod pdf_ops;
 pub mod pdf_preview;
 pub mod pdf_text;

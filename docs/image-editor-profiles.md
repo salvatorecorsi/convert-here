@@ -8,11 +8,11 @@ Editor disponibile da **Convert Here 0.6.0**. Il manager con filtri, JSON e opzi
 
 Aggiungi un'immagine e scegli **Modifica…** nella sua riga; nelle opzioni trovi anche **Modifica immagine…**. Per un TXT, **Modifica…** apre l'impaginazione del testo; nelle opzioni trovi **Impagina testo…**. **Nuovo foglio…** apre un testo da scrivere direttamente nell'app. L'editor esporta PNG, JPEG, WebP e PDF; il selettore delle uscite immagine rispetta i formati abilitati nelle Impostazioni.
 
-Il file originale resta invariato. **Salva con nome…** scrive i byte del risultato preparato e non sovrascrive un file esistente, né l'originale o un suo collegamento fisico. Scegli un nome libero se la destinazione esiste già. L'anteprima precedente può restare visibile mentre cambiano le opzioni: attendi il nuovo risultato prima di salvare.
+Il file originale resta invariato. **Salva con nome…** (**Ctrl+S**) scrive i byte del risultato preparato e non sovrascrive un file esistente, né l'originale o un suo collegamento fisico. Scegli un nome libero se la destinazione esiste già. L'anteprima precedente può restare visibile mentre cambiano le opzioni: attendi il nuovo risultato prima di salvare.
 
 ## Ritaglio, scala e tela
 
-- **Ritaglio:** abilita **Seleziona area nell'anteprima** e trascina sull'immagine, oppure imposta le percentuali. **Immagine intera** ripristina tutta l'area. Nel profilo il ritaglio è relativo: la stessa regione percentuale si applica a ogni nuova immagine, dopo il suo orientamento.
+- Scegli **Seleziona area** in **Ritaglio** e trascina sull'immagine oppure imposta le percentuali. **Mostra risultato** aggiorna l'anteprima e **Ripristina** torna all'immagine intera. Il profilo applica la stessa regione percentuale a ogni nuova immagine, dopo il suo orientamento.
 - **Scala:** attiva **Ridimensiona**, indica larghezza e/o altezza e scegli se mantenere le proporzioni.
 - **Tela e sfondo:** scegli la risoluzione della tela in pixel, posizione di ancoraggio, spostamenti e colore di sfondo. Puoi mantenere l'immagine alle sue dimensioni, adattarla alla tela o riempire l'area con ritaglio.
 

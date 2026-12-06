@@ -86,7 +86,16 @@ impl Timeline {
         wave: Option<&egui::TextureHandle>,
         frames: &[(f64, egui::TextureHandle)],
     ) -> bool {
-        let height = 166.0 + if frames.is_empty() { 0.0 } else { 104.0 };
+        let compact = theme::compact_options(ui.ctx()) && !frames.is_empty();
+        let wave_height = if compact { 78.0 } else { 118.0 };
+        let frame_height = if compact { 52.0 } else { 72.0 };
+        let height = 48.0
+            + wave_height
+            + if frames.is_empty() {
+                0.0
+            } else {
+                frame_height + 32.0
+            };
         let (rect, response) = ui.allocate_exact_size(
             egui::vec2(ui.available_width().max(180.0), height),
             egui::Sense::click_and_drag(),
@@ -97,7 +106,8 @@ impl Timeline {
         let left = x(selection.start);
         let right = x(selection.end);
         ui.painter().rect_filled(rect, 8.0, colors.card_hover);
-        let wave_rect = egui::Rect::from_min_size(content.min, egui::vec2(content.width(), 118.0));
+        let wave_rect =
+            egui::Rect::from_min_size(content.min, egui::vec2(content.width(), wave_height));
         if let Some(wave) = wave {
             ui.painter().image(
                 wave.id(),
@@ -125,8 +135,11 @@ impl Timeline {
             let width = content.width() / frames.len() as f32;
             for (index, (time, texture)) in frames.iter().enumerate() {
                 let frame = egui::Rect::from_min_size(
-                    egui::pos2(content.left() + index as f32 * width, content.top() + 124.0),
-                    egui::vec2((width - 4.0).max(1.0), 72.0),
+                    egui::pos2(
+                        content.left() + index as f32 * width,
+                        wave_rect.bottom() + 6.0,
+                    ),
+                    egui::vec2((width - 4.0).max(1.0), frame_height),
                 );
                 let source = texture.size_vec2();
                 let source_aspect = source.x / source.y;
@@ -142,10 +155,21 @@ impl Timeline {
                     egui::Rect::from_min_max(egui::pos2(u, v), egui::pos2(1.0 - u, 1.0 - v)),
                     Color32::WHITE,
                 );
+                // Keep adjacent timestamps from overlapping in narrow previews.
+                let label = time_label(*time);
+                let text_width = label.len() as f32 * 7. + 8.;
+                let step = (text_width / width).ceil().max(1.) as usize;
+                if index % step != step / 2 || step > frames.len() {
+                    continue;
+                }
+                let center = frame.center().x.clamp(
+                    content.left() + text_width / 2.,
+                    content.right() - text_width / 2.,
+                );
                 ui.painter().text(
-                    egui::pos2(frame.center().x, frame.bottom() + 3.0),
+                    egui::pos2(center, frame.bottom() + 3.0),
                     egui::Align2::CENTER_TOP,
-                    time_label(*time),
+                    label,
                     theme::semibold_font(theme::CAPTION),
                     colors.secondary,
                 );
@@ -189,8 +213,13 @@ impl Timeline {
                 4.0,
                 color,
             );
+            let middle = ((left + right) / 2.).clamp(rect.left() + 50., rect.right() - 50.);
+            let label_x = match handle {
+                Handle::Start => position.clamp(rect.left() + 22., middle - 23.),
+                Handle::End => position.clamp(middle + 23., rect.right() - 22.),
+            };
             ui.painter().text(
-                egui::pos2(position, rect.bottom() - 2.0),
+                egui::pos2(label_x, rect.bottom() - 2.0),
                 egui::Align2::CENTER_BOTTOM,
                 label,
                 theme::semibold_font(theme::CAPTION),
@@ -215,6 +244,7 @@ impl Timeline {
             && pressed
             && let Some(origin) = origin
             && rect.contains(origin)
+            && ui.clip_rect().contains(origin)
             && ui.ctx().layer_id_at(origin) == Some(ui.layer_id())
         {
             let start_distance = (origin.x - left).abs();
@@ -282,7 +312,7 @@ impl Timeline {
                 }
             });
         }
-        response.on_hover_text(tr("Trascina le maniglie. Tastiera: Spazio cambia maniglia; ←/→ 0,1 s, Maiusc 1 s, Alt 0,01 s.", "Drag the handles. Keyboard: Space switches handle; ←/→ 0.1 s, Shift 1 s, Alt 0.01 s."));
+        response.on_hover_text(tr("Trascina i bordi o spostali con le frecce di 0,1 s. Con Maiusc sposti di 1 s, con Alt di 0,01 s. Spazio cambia bordo.", "Drag the edges or move them with the arrows by 0.1 s. Shift moves by 1 s, Alt by 0.01 s. Space switches edges."));
         *selection != before
     }
 }
@@ -327,22 +357,23 @@ impl Transport {
     }
 
     fn controls(&mut self, ui: &mut egui::Ui, range: std::ops::Range<f64>) {
+        theme::section_title(ui, tr("Ascolto", "Playback"), |ui| {
+            ui.monospace(format!(
+                "{} / {}",
+                time_label(self.position - range.start),
+                time_label(range.end - range.start)
+            ));
+        });
         ui.horizontal_wrapped(|ui| {
-            let label = if self.playing {
-                tr("Pausa", "Pause")
+            ui.spacing_mut().item_spacing.x = 8.;
+            ui.spacing_mut().button_padding.x = 9.;
+            let (icon, label) = if self.playing {
+                (FluentIcon::Pause, tr("Pausa", "Pause"))
             } else {
-                tr("Riproduci", "Play")
+                (FluentIcon::Play, tr("Riproduci", "Play"))
             };
             if ui
-                .button(theme::button_text(
-                    if self.playing {
-                        FluentIcon::Pause
-                    } else {
-                        FluentIcon::Play
-                    },
-                    label,
-                    theme::palette(ui.ctx()).text,
-                ))
+                .add_sized([114., 32.], theme::primary_button(ui.ctx(), icon, label))
                 .clicked()
             {
                 if !self.playing && self.position >= range.end {
@@ -365,28 +396,24 @@ impl Transport {
             {
                 player.set_loop(self.looping);
             }
-            ui.monospace(format!(
-                "{} / {}",
-                time_label(self.position - range.start),
-                time_label(range.end - range.start)
-            ));
         });
         ui.scope(|ui| {
-            ui.spacing_mut().slider_width = ui.available_width();
             let mut cursor = self.position;
-            if ui
-                .add(
-                    egui::Slider::new(&mut cursor, range.start..=range.end)
-                        .show_value(false)
-                        .smart_aim(false)
-                        .clamping(egui::SliderClamping::Edits)
-                        .fixed_decimals(3),
-                )
-                .on_hover_text(tr(
-                    "Sposta l’ascolto nella selezione senza cambiare il taglio.",
-                    "Seek within the selection without changing the trim.",
-                ))
-                .changed()
+            if theme::editor_slider(
+                ui,
+                ui.available_width(),
+                true,
+                egui::Slider::new(&mut cursor, range.start..=range.end)
+                    .show_value(false)
+                    .smart_aim(false)
+                    .clamping(egui::SliderClamping::Edits)
+                    .fixed_decimals(3),
+            )
+            .on_hover_text(tr(
+                "Sposta l’ascolto nella selezione senza cambiare il taglio.",
+                "Seek within the selection without changing the trim.",
+            ))
+            .changed()
             {
                 self.seek(cursor);
             }
@@ -669,6 +696,17 @@ impl MediaEditor {
             }
         }
     }
+    fn reset_range(&mut self) {
+        if let Some(selection) = &mut self.selection {
+            selection.start = 0.;
+            selection.end = selection.duration;
+            // A reusable whole-file recipe must also work on a longer input.
+            self.settings.video.trim_start = None;
+            self.settings.video.trim_end = None;
+            self.range_dirty = false;
+        }
+    }
+
     fn current_settings(&self) -> anyhow::Result<ConversionSettings> {
         let selection = self.selection.context(tr(
             "Attendi la lettura della durata",
@@ -684,12 +722,17 @@ impl MediaEditor {
             );
         }
         let text = self.settings.format == OutputFormat::Txt;
+        let silent = self.settings.format == OutputFormat::Gif
+            || self
+                .preview
+                .as_ref()
+                .is_some_and(|preview| !preview.has_audio);
         let mut settings = media_preview::settings_for_interval(
             &self.settings,
             selection.start,
             selection.end,
-            if text { 0.0 } else { self.gain_db },
-            !text && self.muted,
+            if text || silent { 0.0 } else { self.gain_db },
+            !text && !silent && self.muted,
         )?;
         if !self.range_dirty {
             settings.video.trim_start = self.settings.video.trim_start;
@@ -697,7 +740,7 @@ impl MediaEditor {
         }
         if text {
             settings.media_options.clear();
-        } else if !self.gain_dirty {
+        } else if !silent && !self.gain_dirty {
             match self.settings.media_options.get("audio_volume") {
                 Some(value) => {
                     settings
@@ -835,6 +878,297 @@ impl MediaEditor {
         Some(selection.start..end)
     }
 
+    fn output_controls(&mut self, ui: &mut egui::Ui) {
+        let before = self.settings.format;
+        let format_label = |format: OutputFormat| {
+            if format == OutputFormat::Txt {
+                tr("TXT · Trascrizione", "TXT · Transcription")
+            } else {
+                format.label()
+            }
+        };
+        theme::setting_card(ui, tr("Formato", "Format"), |ui| {
+            ui.add_enabled_ui(!self.formats.is_empty(), |ui| {
+                egui::ComboBox::from_id_salt("media_output")
+                    .width(ui.available_width())
+                    .height(240.)
+                    .truncate()
+                    .selected_text(if self.formats.is_empty() {
+                        tr("Nessuna uscita disponibile", "No available output")
+                    } else {
+                        format_label(before)
+                    })
+                    .show_ui(ui, |ui| {
+                        for &format in &self.formats {
+                            ui.selectable_value(
+                                &mut self.settings.format,
+                                format,
+                                format_label(format),
+                            );
+                        }
+                    });
+            });
+            if before != self.settings.format {
+                self.settings
+                    .media_options
+                    .retain(|key, _| key == "audio_volume");
+                self.settings.select_output_format(self.settings.format);
+                self.settings.audio.sample_rate = 0;
+                // Retain the position of the gain control when switching through TXT.
+                if self.settings.format == OutputFormat::Txt {
+                    self.gain_dirty = true;
+                }
+            }
+            if !self.formats.contains(&self.settings.format) {
+                ui.colored_label(
+                    theme::palette(ui.ctx()).error,
+                    tr(
+                        "Abilita un formato compatibile nelle Impostazioni.",
+                        "Enable a compatible format in Settings.",
+                    ),
+                );
+            }
+            if let Some(limit) = self.settings.limits.max_duration {
+                ui.weak(trf!(
+                    "Durata massima · {}",
+                    "Maximum duration · {}",
+                    time_label(limit)
+                ));
+            }
+            if let Some(limit) = self.settings.limits.max_bytes {
+                ui.weak(trf!(
+                    "Peso massimo · {:.0} kB",
+                    "Maximum size · {:.0} kB",
+                    limit as f64 / 1000.
+                ));
+            }
+        });
+        if self.settings.format == OutputFormat::Txt {
+            theme::options_frame(ui, |ui| {
+                ui.spacing_mut().combo_width = ui.available_width();
+                crate::settings_ui::speech_controls(ui, &mut self.settings.speech);
+                ui.weak(tr(
+                    "La trascrizione usa l’intervallo selezionato e il volume originale.",
+                    "Transcription uses the selected range at the original volume.",
+                ));
+            });
+        } else if self.settings.format == OutputFormat::Gif {
+            theme::setting_card(ui, tr("Audio", "Audio"), |ui| {
+                ui.weak(tr(
+                    "Il GIF viene salvato senza audio.",
+                    "GIF files are saved without audio.",
+                ));
+            });
+        } else if self.preview.as_ref().is_some_and(|p| !p.has_audio) {
+            theme::setting_card(ui, tr("Audio", "Audio"), |ui| {
+                ui.weak(tr(
+                    "Il file non contiene una traccia audio.",
+                    "This file has no audio stream.",
+                ));
+            });
+        } else {
+            theme::options_frame(ui, |ui| {
+                ui.add_enabled_ui(self.preview.is_some(), |ui| {
+                    theme::section_title(ui, tr("Volume", "Volume"), |ui| {
+                        if ui.link(tr("Ripristina 0 dB", "Reset to 0 dB")).clicked() {
+                            self.gain_db = 0.;
+                            self.muted = false;
+                            self.gain_dirty = true;
+                        }
+                    });
+                    self.gain_dirty |= theme::editor_slider(
+                        ui,
+                        (ui.available_width() - 98.).max(90.),
+                        !self.muted,
+                        egui::Slider::new(&mut self.gain_db, -60.0..=20.0)
+                            .suffix(" dB")
+                            .max_decimals(2)
+                            .clamping(egui::SliderClamping::Edits),
+                    )
+                    .changed();
+                    self.gain_dirty |= ui.checkbox(&mut self.muted, tr("Muto", "Mute")).changed();
+                    if self.settings.audio.normalize {
+                        ui.weak(tr(
+                            "Il volume viene regolato dopo la normalizzazione.",
+                            "Volume is adjusted after normalization.",
+                        ));
+                    }
+                });
+            });
+        }
+    }
+
+    fn profile_controls(&mut self, ui: &mut egui::Ui, ready: bool) -> (bool, bool) {
+        let mut save = false;
+        let mut defaults = false;
+        theme::setting_card(ui, tr("Profilo", "Profile"), |ui| {
+            let name = ui.add_sized(
+                [ui.available_width(), 32.],
+                egui::TextEdit::singleline(&mut self.profile_name)
+                    .hint_text(tr("Nome del profilo", "Profile name"))
+                    .char_limit(40),
+            );
+            ui.checkbox(
+                &mut self.profile_menu,
+                tr("Mostra in Converti in", "Show in Convert to"),
+            );
+            let valid = ready && !self.profile_name.trim().is_empty();
+            let label = if self.profile_id.is_some() {
+                tr("Aggiorna profilo", "Update profile")
+            } else {
+                tr("Salva profilo", "Save profile")
+            };
+            let size = egui::vec2(ui.available_width(), 32.);
+            save = ui
+                .add_enabled(valid, theme::primary_save(ui.ctx(), label).min_size(size))
+                .clicked()
+                || (valid && name.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            defaults = ui
+                .add_enabled(
+                    ready,
+                    egui::Button::new(tr("Usa queste impostazioni", "Use these settings"))
+                        .min_size(size),
+                )
+                .on_hover_text(tr(
+                    "Usa le opzioni correnti per le conversioni successive.",
+                    "Use the current options for subsequent conversions.",
+                ))
+                .clicked();
+        });
+        (save, defaults)
+    }
+
+    fn range_controls(&mut self, ui: &mut egui::Ui) {
+        let Some(selection) = &mut self.selection else {
+            return;
+        };
+        let mut reset = false;
+        theme::options_frame(ui, |ui| {
+            theme::section_title(ui, tr("Ritaglio", "Trim"), |ui| {
+                reset = ui.link(tr("Intero file", "Entire file")).clicked();
+            });
+            self.range_dirty |=
+                self.timeline
+                    .show(ui, selection, self.waveform.as_ref(), &self.frames);
+            ui.add_space(4.);
+            ui.columns(3, |columns| {
+                for (index, handle, label, mut value) in [
+                    (0, Handle::Start, tr("Inizio", "Start"), selection.start),
+                    (1, Handle::End, tr("Fine", "End"), selection.end),
+                ] {
+                    let col = &mut columns[index];
+                    col.label(theme::heading(label, theme::BODY));
+                    if col
+                        .add_sized(
+                            [col.available_width(), 32.],
+                            egui::DragValue::new(&mut value)
+                                .range(0.0..=selection.duration)
+                                .speed(0.01)
+                                .fixed_decimals(3)
+                                .suffix(" s"),
+                        )
+                        .changed()
+                    {
+                        selection.set(handle, value);
+                        self.range_dirty = true;
+                    }
+                }
+                let duration = &mut columns[2];
+                duration.label(theme::heading(tr("Durata", "Duration"), theme::BODY));
+                duration.add_sized(
+                    [duration.available_width(), 32.],
+                    egui::Label::new(
+                        RichText::new(time_label(selection.end - selection.start)).monospace(),
+                    ),
+                );
+            });
+            ui.weak(tr(
+                "Trascina i bordi o usa le frecce. Spazio cambia bordo.",
+                "Drag the edges or use the arrow keys. Space switches edges.",
+            ));
+        });
+        if reset {
+            self.reset_range();
+        }
+    }
+
+    fn preview_controls(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::palette(ui.ctx());
+        ui.horizontal(|ui| {
+            ui.label(theme::heading(tr("Anteprima", "Preview"), theme::SUBTITLE));
+            if let Some(preview) = &self.preview {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.weak(trf!(
+                        "Originale · {}",
+                        "Original · {}",
+                        time_label(preview.duration)
+                    ));
+                });
+            }
+        });
+        if let Some((message, error)) = &self.notice {
+            ui.colored_label(if *error { colors.error } else { colors.success }, message);
+        }
+        if let Some(task) = &self.task {
+            theme::options_frame(ui, |ui| {
+                ui.label(&self.progress.message);
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::ProgressBar::new(self.progress.fraction.clamp(0.0, 1.0))
+                            .desired_width((ui.available_width() - 120.0).max(80.0))
+                            .show_percentage(),
+                    );
+                    if ui.button(tr("Annulla", "Cancel")).clicked() {
+                        task.cancel.store(true, Ordering::Relaxed);
+                    }
+                });
+            });
+        } else if self.preview.is_none()
+            && ui
+                .button(tr("Riprova anteprima", "Retry preview"))
+                .clicked()
+        {
+            self.pending_prepare = true;
+        }
+        if let Some(output) = &self.output
+            && ui
+                .button(theme::button_text(
+                    FluentIcon::Folder,
+                    tr("Apri cartella risultato", "Open output folder"),
+                    colors.text,
+                ))
+                .clicked()
+            && let Some(parent) = output.parent()
+            && let Err(error) = platform::open_folder(parent)
+        {
+            self.notify(format!("{error:#}"), true);
+        }
+        if let Some(preview) = &self.preview {
+            for warning in &preview.warnings {
+                ui.colored_label(colors.secondary, warning);
+            }
+        }
+        ui.add_enabled_ui(!self.is_busy(), |ui| {
+            #[cfg(windows)]
+            if self
+                .preview
+                .as_ref()
+                .is_some_and(|preview| preview.has_audio)
+                && let Some(range) = self.play_range()
+            {
+                theme::options_frame(ui, |ui| self.transport.controls(ui, range));
+                self.timeline.playhead = Some(self.transport.position);
+            }
+            self.range_controls(ui);
+        });
+        if self.selection.is_some() {
+            ui.weak(tr(
+                "La timeline mostra il file originale.",
+                "The timeline shows the original file.",
+            ));
+        }
+    }
+
     pub(crate) fn show(&mut self, ctx: &egui::Context) -> Option<MediaEditorAction> {
         self.receive(ctx);
         if self.pending_prepare && !self.is_busy() && !self.closing && !self.back_when_idle {
@@ -865,116 +1199,91 @@ impl MediaEditor {
             self.transport.poll(selection.start);
         }
         theme::sync_window_theme(ctx);
+        let colors = theme::palette(ctx);
+        let compact = theme::compact_options(ctx);
+        let margin = if compact { 10 } else { 20 };
         let mut back = false;
         let mut save = false;
         let mut defaults = false;
         let mut profile = false;
+        let saving = self
+            .task
+            .as_ref()
+            .is_some_and(|task| task.kind == Work::Save);
+        let ready = !self.is_busy()
+            && self.preview.is_some()
+            && self.formats.contains(&self.settings.format);
         egui::TopBottomPanel::top("media_editor_header")
+            .frame(theme::editor_header(ctx))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let title = if MediaKind::from_path(&self.input) == MediaKind::Video {
+                        tr("Editor video", "Video editor")
+                    } else {
+                        tr("Editor audio", "Audio editor")
+                    };
+                    back = theme::editor_back(ui, !saving, title);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let label = if saving {
+                            tr("Salvataggio…", "Saving…")
+                        } else {
+                            tr("Salva con nome…", "Save as…")
+                        };
+                        save = ui
+                            .add_enabled(ready, theme::primary_save(ctx, label))
+                            .on_hover_text("Ctrl+S")
+                            .clicked()
+                            || (ready
+                                && ui.input_mut(|i| {
+                                    i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)
+                                }));
+                        theme::editor_filename(ui, &self.input);
+                    });
+                });
+            });
+        egui::SidePanel::right("media_editor_options")
+            .exact_width(370.)
+            .resizable(false)
             .frame(
                 egui::Frame::new()
-                    .fill(theme::palette(ctx).canvas)
-                    .inner_margin(16),
+                    .fill(colors.canvas)
+                    .inner_margin(egui::Margin::symmetric(16, margin)),
             )
             .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    back = ui
-                        .button(theme::button_text(
-                            FluentIcon::Back,
-                            tr("Indietro", "Back"),
-                            theme::palette(ctx).text,
-                        ))
-                        .clicked();
-                    ui.label(theme::heading(
-                        tr("Modifica audio / video", "Edit audio / video"),
-                        theme::SUBTITLE,
-                    ));
-                    ui.label(self.input.file_name().unwrap_or_default().to_string_lossy())
-                        .on_hover_text(display_path(&self.input));
-                });
-            });
-        egui::SidePanel::right("media_editor_options").exact_width(300.0).resizable(false).show(ctx,|ui|{
-            egui::ScrollArea::vertical().show(ui,|ui|{
-                ui.add_enabled_ui(!self.is_busy(),|ui|{
-                    ui.label(theme::heading(tr("Uscita","Output"),theme::BODY));
-                    let before=self.settings.format;
-                    egui::ComboBox::from_id_salt("media_output").height(240.0).selected_text(before.label()).show_ui(ui,|ui|{for format in &self.formats {ui.selectable_value(&mut self.settings.format,*format,format.label());}});
-                    if before!=self.settings.format {let volume=self.settings.media_options.get("audio_volume").cloned();self.settings.media_options.clear();if let Some(volume)=volume{self.settings.media_options.insert("audio_volume".into(),volume);}self.settings.select_output_format(self.settings.format);self.settings.audio.sample_rate=0;}
-                    if !self.formats.contains(&self.settings.format){ui.colored_label(theme::palette(ctx).error,tr("Abilita questo formato nelle Impostazioni o scegli un’altra uscita.","Enable this format in Settings or choose another output."));}
-                    ui.add_space(12.0);ui.label(theme::heading(tr("Volume","Volume"),theme::BODY));
-                    let has_audio=self.preview.as_ref().is_some_and(|preview|preview.has_audio);
-                    let transcribing=self.settings.format==OutputFormat::Txt;
-                    ui.add_enabled_ui(has_audio && !transcribing,|ui|{
-                        self.gain_dirty|=ui.checkbox(&mut self.muted,tr("Muto","Mute")).changed();
-                        self.gain_dirty|=ui.add_enabled(!self.muted,egui::Slider::new(&mut self.gain_db,-60.0..=20.0).text("dB")).changed();
-                        if ui.button(tr("Ripristina 0 dB","Reset to 0 dB")).clicked(){self.gain_db=0.0;self.muted=false;self.gain_dirty=true;}
-                    });
-                    if self.preview.is_some() && !has_audio {ui.label(tr("Il file non contiene una traccia audio.","This file has no audio stream."));}
-                    if transcribing {
-                        ui.label(tr("TXT usa soltanto l’intervallo selezionato: gain, muto e opzioni encoder non vengono applicati.","TXT uses only the selected interval: gain, mute and encoder options do not apply."));
-                        crate::settings_ui::speech_controls(ui,&mut self.settings.speech);
-                    } else if self.settings.audio.normalize {ui.label(tr("Il gain viene applicato dopo la normalizzazione attiva.","Gain is applied after the enabled normalization."));}
-                    if let Some(limit)=self.settings.limits.max_duration {ui.label(trf!("Limite durata del profilo: {}","Profile duration limit: {}",time_label(limit)));}
-                    if let Some(limit)=self.settings.limits.max_bytes {ui.label(trf!("Peso massimo: {:.0} kB","Maximum size: {:.0} kB",limit as f64/1000.0));}
-                    ui.add_space(12.0);
-                    let ready=self.preview.is_some() && self.formats.contains(&self.settings.format);
-                    save=ui.add_enabled(ready,egui::Button::new(tr("Salva con nome…","Save as…"))).clicked();
-                    defaults=ui.add_enabled(ready,egui::Button::new(tr("Usa queste impostazioni","Use these settings")).wrap()).clicked();
-                    ui.add_space(16.0);ui.label(theme::heading(tr("Profilo riutilizzabile","Reusable profile"),theme::BODY));
-                    ui.add(egui::TextEdit::singleline(&mut self.profile_name).hint_text(tr("Nome profilo","Profile name")).char_limit(40));
-                    ui.checkbox(&mut self.profile_menu,tr("Mostra in Converti in","Show in Convert to"));
-                    profile=ui.add_enabled(ready && !self.profile_name.trim().is_empty(),theme::primary_save(ui.ctx(), if self.profile_id.is_some(){tr("Aggiorna profilo","Update profile")}else{tr("Salva profilo","Save profile")})).clicked();
-                });
-            });
-        });
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::palette(ctx).canvas).inner_margin(20)).show(ctx,|ui|{
-            egui::ScrollArea::vertical().show(ui,|ui|{
-                if let Some((message,error))=&self.notice {ui.colored_label(if *error{theme::palette(ctx).error}else{theme::palette(ctx).success},message);}
-                if let Some(preview)=&self.preview {
-                    ui.label(trf!("Durata sorgente: {}","Source duration: {}",time_label(preview.duration)));
-                    ui.label(RichText::new(tr("Forma d’onda e fotogrammi della sorgente, prima delle modifiche.","Source waveform and frames, before edits.")).color(theme::palette(ctx).secondary));
-                    for warning in &preview.warnings {ui.colored_label(theme::palette(ctx).secondary,warning);}
-                }
-                #[cfg(windows)]
-                if self.preview.as_ref().is_some_and(|preview| preview.has_audio)
-                    && let Some(range) = self.play_range() {
-                    ui.add_space(10.0);
-                    ui.add_enabled_ui(!self.is_busy(), |ui| self.transport.controls(ui, range));
-                    self.timeline.playhead = Some(self.transport.position);
-                }
-                if let Some(selection)=&mut self.selection {
-                    ui.add_space(12.0);
-                    ui.add_enabled_ui(self.task.as_ref().is_none_or(|task|task.kind!=Work::Save),|ui|{
-                        self.range_dirty|=self.timeline.show(ui,selection,self.waveform.as_ref(),&self.frames);
-                        ui.add_space(10.0);
-                        ui.horizontal_wrapped(|ui|{
-                            ui.label(tr("Inizio","Start"));
-                            let old=selection.start;
-                            if ui.add(egui::DragValue::new(&mut selection.start).range(0.0..=selection.duration).speed(0.01).fixed_decimals(3).suffix(" s")).changed(){let value=selection.start;selection.start=old;selection.set(Handle::Start,value);self.range_dirty=true;}
-                            ui.label(tr("Fine","End"));
-                            let old=selection.end;
-                            if ui.add(egui::DragValue::new(&mut selection.end).range(0.0..=selection.duration).speed(0.01).fixed_decimals(3).suffix(" s")).changed(){let value=selection.end;selection.end=old;selection.set(Handle::End,value);self.range_dirty=true;}
-                            if ui.button(tr("Intero file","Entire file")).clicked(){selection.start=0.0;selection.end=selection.duration;self.range_dirty=true;}
+                egui::ScrollArea::vertical()
+                    .id_salt("media_options_scroll")
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = if compact { 7. } else { 10. };
+                        ui.label(theme::heading(tr("Opzioni", "Options"), theme::SUBTITLE));
+                        ui.add_enabled_ui(!self.is_busy(), |ui| {
+                            self.output_controls(ui);
+                            (profile, defaults) = self.profile_controls(ui, ready);
                         });
-                        ui.label(trf!("Intervallo: {} → {} · selezionati {}","Interval: {} → {} · selected {}",time_label(selection.start),time_label(selection.end),time_label(selection.end-selection.start)));
-                        ui.label(RichText::new(tr("Tastiera sulla timeline: Spazio cambia maniglia, frecce spostano il bordo.","Keyboard on the timeline: Space switches handle, arrows move the edge.")).color(theme::palette(ctx).secondary));
                     });
-                }
-                if self.is_busy(){
-                    ui.add_space(14.0);ui.label(&self.progress.message);
-                    ui.horizontal(|ui|{ui.add(egui::ProgressBar::new(self.progress.fraction.clamp(0.0,1.0)).desired_width((ui.available_width()-60.0).max(80.0)).desired_height(3.0));ui.label(format!("{:.0}%",self.progress.fraction*100.0));});
-                    if ui.button(tr("Annulla","Cancel")).clicked() && let Some(task)=&self.task {task.cancel.store(true,Ordering::Relaxed);}
-                } else if self.preview.is_none() && ui.button(tr("Riprova anteprima","Retry preview")).clicked(){self.pending_prepare=true;}
-                if let Some(output)=&self.output && ui.button(theme::button_text(FluentIcon::Folder,tr("Apri cartella risultato","Open output folder"),theme::palette(ctx).text)).clicked() && let Some(parent)=output.parent() && let Err(error)=platform::open_folder(parent){self.notify(format!("{error:#}"),true);}
             });
-        });
-        if let Err(error) = self.current_settings()
-            && self.preview.is_some()
-        {
-            self.notice = Some((format!("{error:#}"), true));
-            save = false;
-            defaults = false;
-            profile = false;
-        }
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(colors.canvas)
+                    .inner_margin(egui::Margin::symmetric(20, margin)),
+            )
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("media_preview_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = if compact { 7. } else { 10. };
+                        self.preview_controls(ui);
+                        if self.preview.is_some()
+                            && let Err(error) = self.current_settings()
+                        {
+                            ui.colored_label(colors.error, format!("{error:#}"));
+                            save = false;
+                            defaults = false;
+                            profile = false;
+                        }
+                    });
+            });
         #[cfg(windows)]
         if let Some(selection) = self.selection {
             if back
@@ -1281,6 +1590,25 @@ mod tests {
         assert_eq!(snapshot.media_options, settings.media_options);
         assert_eq!(snapshot.video.trim_end, settings.video.trim_end);
     }
+    #[test]
+    fn entire_file_clears_profile_trim_instead_of_capping_future_sources() {
+        let mut settings = ConversionSettings::default();
+        settings.video.trim_start = Some(3.);
+        settings.video.trim_end = Some(8.);
+        let mut editor = MediaEditor::new(
+            PathBuf::from("input.wav"),
+            settings.clone(),
+            ToolPaths::default(),
+            vec![OutputFormat::Mp3],
+        );
+        editor.selection = Some(Selection::from_settings(10., &settings));
+        editor.reset_range();
+        let after = editor.current_settings().unwrap();
+        assert_eq!(after.video.trim_start, None);
+        assert_eq!(after.video.trim_end, None);
+        assert_eq!(editor.selection.unwrap().end, 10.);
+    }
+
     #[test]
     fn transcription_target_falls_back_to_an_enabled_media_encoder() {
         for (input, expected) in [

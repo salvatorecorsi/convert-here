@@ -376,9 +376,103 @@ pub fn button_text(icon: FluentIcon, label: &str, color: Color32) -> egui::Widge
     job.into()
 }
 
+pub fn compact_options(ctx: &egui::Context) -> bool {
+    ctx.content_rect().height() < 715.
+}
+
+pub fn options_frame(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
+    let compact = compact_options(ui.ctx());
+    card(ui.ctx())
+        .inner_margin(egui::Margin::symmetric(14, if compact { 7 } else { 12 }))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = if compact { 4. } else { 6. };
+            contents(ui);
+        });
+}
+
+// Keep a fixed title line so feedback never pushes the control being edited
+// away from the pointer, including while dragging an advanced slider.
+pub fn section_title(ui: &mut egui::Ui, title: &str, status: impl FnOnce(&mut egui::Ui)) {
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = ui.text_style_height(&egui::TextStyle::Body);
+        ui.horizontal(|ui| {
+            ui.label(heading(title, BODY));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), status);
+        });
+    });
+}
+
+pub fn setting_card(ui: &mut egui::Ui, title: &str, controls: impl FnOnce(&mut egui::Ui)) {
+    options_frame(ui, |ui| {
+        section_title(ui, title, |_| {});
+        controls(ui);
+    });
+}
+
+pub fn editor_header(ctx: &egui::Context) -> egui::Frame {
+    egui::Frame::new()
+        .fill(palette(ctx).canvas)
+        .inner_margin(egui::Margin::symmetric(16, 12))
+}
+
+pub fn editor_back(ui: &mut egui::Ui, enabled: bool, title: &str) -> bool {
+    let back = ui
+        .add_enabled(
+            enabled,
+            egui::Button::new(button_text(
+                FluentIcon::Back,
+                the_converter::i18n::tr("Indietro", "Back"),
+                palette(ui.ctx()).text,
+            )),
+        )
+        .clicked();
+    ui.label(heading(title, SUBTITLE));
+    back
+}
+
+pub fn editor_filename(ui: &mut egui::Ui, input: &std::path::Path) {
+    let name = input.file_name().unwrap_or_default().to_string_lossy();
+    ui.add(egui::Label::new(RichText::new(name).color(palette(ui.ctx()).secondary)).truncate())
+        .on_hover_text(the_converter::platform::display_path(input));
+}
+
+pub fn editor_slider(
+    ui: &mut egui::Ui,
+    width: f32,
+    enabled: bool,
+    slider: egui::Slider<'_>,
+) -> egui::Response {
+    ui.scope(|ui| {
+        ui.spacing_mut().slider_width = width;
+        ui.visuals_mut().widgets.inactive.bg_fill = palette(ui.ctx()).stroke;
+        ui.add_enabled(enabled, slider)
+    })
+    .inner
+}
+
+pub fn menu_button(ui: &mut egui::Ui, label: &str, content: impl FnOnce(&mut egui::Ui)) {
+    let width = ui.available_width();
+    let button = egui::Button::new(button_text(
+        FluentIcon::ChevronDown,
+        label,
+        palette(ui.ctx()).text,
+    ))
+    .min_size(egui::vec2(width, 32.));
+    egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+        ui.set_min_width(width - 16.);
+        ui.spacing_mut().interact_size.y = 29.;
+        content(ui);
+    });
+}
+
 pub fn primary_save(ctx: &egui::Context, label: &str) -> egui::Button<'static> {
+    primary_button(ctx, FluentIcon::Save, label)
+}
+
+pub fn primary_button(ctx: &egui::Context, icon: FluentIcon, label: &str) -> egui::Button<'static> {
     let colors = palette(ctx);
-    egui::Button::new(button_text(FluentIcon::Save, label, colors.accent_text))
+    egui::Button::new(button_text(icon, label, colors.accent_text))
         .fill(colors.accent)
         .min_size(egui::vec2(0.0, 32.0))
 }

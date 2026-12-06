@@ -8,11 +8,11 @@ The editor is available from **Convert Here 0.6.0**. The manager with input filt
 
 Add an image and choose **Edit…** in its row, or **Edit image** in its options. For a TXT file, **Edit…** opens plain-text layout, also available as **Lay out text**. **New sheet…** lets you write text directly in the app. Image editing exports PNG, JPEG, WebP and PDF; the image output selector respects formats enabled in Settings. Interface language is independent of these settings.
 
-The original is preserved. **Save as…** writes the prepared result and refuses an existing destination, including the original or a hard link to it. Choose a free output name. An earlier preview may remain visible while options change; wait for the new result before saving.
+The original is preserved. **Save as…** (**Ctrl+S**) writes the prepared result and refuses an existing destination, including the original or a hard link to it. Choose a free output name. An earlier preview may remain visible while options change; wait for the new result before saving.
 
 ## Crop, resize and canvas
 
-- Select an area by dragging in the preview or entering crop percentages. Reset to the whole image when needed. Profiles reuse a relative crop after image orientation.
+- Choose **Select area**, then drag in the preview or enter crop percentages. Choose **Show result** to preview the crop or **Reset** to restore the whole image. Profiles reuse a relative crop after image orientation.
 - Resize to a width and/or height, optionally preserving aspect ratio.
 - Choose canvas dimensions in pixels, background, anchor and offsets. Keep the image's dimensions, fit it inside the canvas or fill the canvas with cropping.
 

@@ -373,6 +373,22 @@ fn draw_line(stream: &mut String, mark: &Mark) -> Result<()> {
     Ok(())
 }
 
+fn write_text_line(
+    stream: &mut String,
+    codes: &BTreeMap<char, u16>,
+    line: &str,
+    x: f32,
+    baseline: f32,
+) -> Result<()> {
+    write!(stream, "1 0 0 -1 {x} {baseline} Tm <")?;
+    // Only hex-encoded CIDs ever enter the PDF syntax.
+    for character in line.chars() {
+        write!(stream, "{:04X}", codes[&character])?;
+    }
+    writeln!(stream, "> Tj")?;
+    Ok(())
+}
+
 fn overlay(doc: &mut Document, page: &EditPage, assets: &mut Assets) -> Result<ObjectId> {
     let mut stream = String::new();
     let mut resources = Dictionary::new();
@@ -404,12 +420,7 @@ fn overlay(doc: &mut Document, page: &EditPage, assets: &mut Assets) -> Result<O
                     writeln!(stream, "BT /F {size} Tf")?;
                     for (i, line) in text.lines().enumerate() {
                         let baseline = y + (i as f32 * 1.2 + 0.9) * size;
-                        write!(stream, "1 0 0 -1 {x} {baseline} Tm <")?;
-                        // Only hex-encoded CIDs ever enter the PDF syntax.
-                        for character in line.chars() {
-                            write!(stream, "{:04X}", codes[&character])?;
-                        }
-                        writeln!(stream, "> Tj")?;
+                        write_text_line(&mut stream, codes, line, x, baseline)?;
                     }
                     writeln!(stream, "ET")?;
                 }
@@ -469,14 +480,22 @@ fn overlay(doc: &mut Document, page: &EditPage, assets: &mut Assets) -> Result<O
     if !images.is_empty() {
         resources.set("XObject", images);
     }
-    let [w, h] = page.size;
-    Ok(doc.add_object(Stream::new(
+    Ok(overlay_form(doc, page.size, resources, stream))
+}
+
+fn overlay_form(
+    doc: &mut Document,
+    [w, h]: [f32; 2],
+    resources: Dictionary,
+    stream: String,
+) -> ObjectId {
+    doc.add_object(Stream::new(
         dictionary! {
             "Type"=>"XObject", "Subtype"=>"Form", "BBox"=>vec![0.into(),0.into(),w.into(),h.into()],
             "Resources"=>resources,
         },
         stream.into_bytes(),
-    )))
+    ))
 }
 
 fn add_overlay(
@@ -519,6 +538,97 @@ fn add_overlay(
         doc.add_object(Stream::new(dictionary! {}, end.into_bytes())),
     ));
     page.set("Contents", contents);
+    Ok(())
+}
+
+/// Replace only edited OCR lines in the original page's visible coordinates.
+/// The white masks conceal scanned pixels visually; this is not redaction.
+pub fn apply_ocr(
+    doc: &mut Document,
+    page: u32,
+    lines: &[crate::pdf_ocr::Line],
+    changes: &BTreeMap<usize, String>,
+) -> Result<()> {
+    let (id, mut dict) = pdf_ops::pages(doc)?
+        .into_iter()
+        .nth(page.checked_sub(1).context(invalid())? as usize)
+        .context(tr("Pagina mancante", "Page not found"))?;
+    let geometry = Geometry::read(doc, &dict)?;
+    let mut edits = Vec::new();
+    for (&index, text) in changes {
+        let line = lines
+            .get(index)
+            .context(tr("Riga OCR mancante", "OCR line not found"))?;
+        if *text == line.text {
+            continue;
+        }
+        geometry.crop(line.rect)?;
+        ensure!(
+            !text.chars().any(char::is_control),
+            tr(
+                "Inserisci una sola riga di testo.",
+                "Enter a single line of text."
+            )
+        );
+        edits.push((line.rect, text.as_str()));
+    }
+    if edits.is_empty() {
+        return Ok(());
+    }
+
+    // Paint all the backgrounds before the text so adjacent masks cannot
+    // obscure a replacement when Tesseract detects overlapping line boxes.
+    let mut stream = String::from("1 g\n");
+    for &([x, y, w, h], _) in &edits {
+        // Raster resampling can leave a thin fringe outside the OCR ink box.
+        let bleed = (h * 0.07).min(0.85);
+        let left = (x - bleed).max(0.);
+        let top = (y - bleed).max(0.);
+        let width = (x + w + bleed).min(geometry.size[0]) - left;
+        let height = (y + h + bleed).min(geometry.size[1]) - top;
+        writeln!(stream, "{left} {top} {width} {height} re f")?;
+    }
+    let mut resources = Dictionary::new();
+    if let Some((font, codes)) =
+        page_layout::overlay_font(doc, edits.iter().flat_map(|(_, text)| text.chars()))?
+    {
+        resources.set("Font", dictionary! {"F" => font});
+        let face = ttf_parser::Face::parse(page_layout::font_bytes()?, 0).map_err(|_| {
+            anyhow::anyhow!(tr("Font PDF non leggibile", "The PDF font cannot be read"))
+        })?;
+        let em = f32::from(face.units_per_em());
+        stream.push_str("0 g\n");
+        for ([x, y, w, h], text) in edits {
+            if text.is_empty() {
+                continue;
+            }
+            // OCR boxes bound the actual ink, not the font's full line height.
+            // Include accents, descenders and glyphs extending past the advance.
+            let mut advance = 0_f32;
+            let (mut left, mut right, mut bottom, mut top) = (0_f32, 0_f32, 0_f32, em * 0.65);
+            for c in text.chars() {
+                let gid = face.glyph_index(c).context(invalid())?;
+                if let Some(b) = face.glyph_bounding_box(gid) {
+                    left = left.min(advance + f32::from(b.x_min));
+                    right = right.max(advance + f32::from(b.x_max));
+                    bottom = bottom.min(f32::from(b.y_min));
+                    top = top.max(f32::from(b.y_max));
+                }
+                advance += f32::from(face.glyph_hor_advance(gid).context(invalid())?);
+            }
+            let scale = (w / (right.max(advance) - left))
+                .min(h / (top - bottom))
+                .min(10_000. / em);
+            let size = scale * em;
+            let baseline = y + (h + (top + bottom) * scale) * 0.5;
+            writeln!(stream, "BT /F {size} Tf")?;
+            write_text_line(&mut stream, &codes, text, x - left * scale, baseline)?;
+            stream.push_str("ET\n");
+        }
+    }
+    let form = overlay_form(doc, geometry.size, resources, stream);
+    add_overlay(doc, &mut dict, &geometry, form)?;
+    doc.objects.insert(id, Object::Dictionary(dict));
     Ok(())
 }
 
@@ -766,6 +876,72 @@ mod tests {
         );
         inherited.set("Resources", dictionary! {"XObject"=>objects});
         Ok(doc)
+    }
+
+    #[test]
+    fn ocr_replaces_only_changed_lines_on_a_rotated_scan() -> Result<()> {
+        use crate::pdf_ocr::Line;
+        let mut doc = fixture()?;
+        let lines = [
+            Line {
+                text: "Citta".into(),
+                rect: [20., 30., 50., 18.],
+            },
+            Line {
+                text: "Rimuovi".into(),
+                rect: [88., 135., 16., 20.],
+            },
+            Line {
+                text: "Uguale".into(),
+                rect: [40., 75., 65., 15.],
+            },
+        ];
+        let before = doc.objects.len();
+        apply_ocr(&mut doc, 2, &lines, &BTreeMap::from([(2, "Uguale".into())]))?;
+        assert_eq!(doc.objects.len(), before);
+        assert!(
+            apply_ocr(
+                &mut doc,
+                2,
+                &lines,
+                &BTreeMap::from([(0, "\u{10ffff}".into())])
+            )
+            .is_err()
+        );
+        assert_eq!(doc.objects.len(), before);
+
+        let edits = BTreeMap::from([
+            (0, "Città €".into()),
+            (1, String::new()),
+            (2, "Uguale".into()),
+        ]);
+        apply_ocr(&mut doc, 2, &lines, &edits)?;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("ocr.pdf");
+        doc.save(&path)?;
+        let doc = Document::load(&path)?;
+        let runs = crate::pdf_text::inspect(&doc, 2)?;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].text, "Città €");
+        assert!(text_width(&runs[0].text, runs[0].size) <= 50.01);
+        assert!(crate::pdf_text::inspect(&doc, 1)?.is_empty());
+        if let Some(tool) = ToolPaths::discover().pdftoppm {
+            let output = Command::new(tool)
+                .args(["-cropbox", "-png", "-r", "72", "-f", "2", "-singlefile"])
+                .arg(&path)
+                .arg(dir.path().join("page"))
+                .output()?;
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let image = image::open(dir.path().join("page.png"))?.to_rgb8();
+            // The original blue square on page two falls under the deleted line.
+            assert_eq!(image.get_pixel(95, 145).0, [255, 255, 255]);
+            assert!((30..48).any(|y| (20..70).any(|x| image.get_pixel(x, y)[0] < 100)));
+        }
+        Ok(())
     }
 
     #[test]

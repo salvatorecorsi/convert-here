@@ -46,7 +46,7 @@ Apri **Modifica…** accanto al file. La timeline mostra la forma d'onda e, per 
 
 Trascina inizio/fine oppure usa **←/→** sulla timeline per passi di 0,1 secondi; **Spazio** cambia maniglia, **Maiusc** usa passi di un secondo e **Alt** di 0,01 secondi. **Home/Fine** porta il bordo al limite. Puoi anche inserire i secondi nei controlli. Il gain va da **−60 a +20 dB**, con muto opzionale: è un moltiplicatore di volume, non un limiter, e valori positivi possono saturare il segnale; se la normalizzazione è attiva, viene applicato dopo di essa.
 
-**Salva con nome…** converte il solo file aperto, conserva gli originali e non sovrascrive una destinazione esistente. **Usa queste impostazioni** applica i parametri alle impostazioni attive; il salvataggio di un profilo conserva taglio, gain e opzioni.
+**Salva con nome…** (**Ctrl+S**) converte il solo file aperto, conserva gli originali e non sovrascrive una destinazione esistente. **Usa queste impostazioni** applica i parametri alle impostazioni attive; il salvataggio di un profilo conserva taglio, gain e opzioni.
 
 Con FFmpeg su Windows, **Riproduci** avvia l'ascolto della selezione e **Pausa** mantiene la posizione. Sposta il cursore di ascolto senza toccare i bordi o premi **Torna all’inizio**. Attiva **Loop selezione** per ripetere il tratto mentre regoli il taglio. Se sposti un bordo durante l'ascolto, l'anteprima riparte dal nuovo inizio. Rispetta il limite di durata e applica gain, muto e filtri audio compatibili. Con uscita TXT ascolti la sorgente tagliata. La riproduzione usa PCM stereo a 48 kHz, quindi la compressione finale del codec può suonare diversamente. I tratti fino a 60 secondi si ripetono dalla memoria. Su intervalli più lunghi può esserci una breve pausa tra due passaggi.
 
@@ -88,20 +88,26 @@ In Esplora file seleziona uno o più PDF e scegli **Converti in → Impostazioni
 
 Apri la pagina e scegli **Modifica testo**. Cerca nel testo originale e correggi i frammenti nel pannello laterale. **Sostituisci tutti** distingue maiuscole e minuscole e agisce sulle corrispondenze esatte all'interno di ciascun frammento della pagina corrente.
 
-Scegli **Applica** e controlla la spaziatura in anteprima. Il testo viene sostituito nella posizione originale, senza ridisporre il paragrafo. Se nel font mancano alcuni caratteri, l'editor può usare un font alternativo. Le scansioni e il testo con codifiche non supportate richiedono l'OCR o il documento sorgente.
+Scegli **Applica** e controlla la spaziatura in anteprima. Il testo viene sostituito nella posizione originale, senza ridisporre il paragrafo. Se nel font mancano alcuni caratteri, l'editor può usare un font alternativo. Se la pagina è una scansione o contiene caratteri illeggibili, puoi passare al riconoscimento del testo.
+
+### Correggere una scansione
+
+In **Modifica testo**, apri **Riconoscimento testo (OCR)**. Se non c'è testo modificabile, il pannello è già aperto. Scegli italiano, inglese o entrambi. Se mancano Poppler o Tesseract, l'editor propone di installarli. Conferma il download e poi scegli **Scansiona pagina**. Il riconoscimento avviene sul PC, sulla sola pagina corrente.
+
+Fai clic su una riga evidenziata per correggerla. Puoi cercare e sostituire il testo oppure scegliere **Copia tutto il testo**. Controlla il risultato prima di premere **Applica**. Solo le righe modificate vengono coperte con uno sfondo bianco e riscritte come testo selezionabile. Lo stile può cambiare. L'immagine originale rimane nel PDF, quindi questa funzione non è adatta a oscurare dati sensibili.
 
 ### Compilare un modulo
 
 Apri un solo PDF con campi interattivi **AcroForm** e scegli **Compila modulo**. Cerca un campo per nome oppure fai clic sul campo nell'anteprima per raggiungerlo nel pannello laterale. Il pulsante **Pag.** porta alla pagina del campo. Un asterisco indica i campi obbligatori.
 
-Puoi scrivere su una o più righe, spuntare caselle e scegliere opzioni nei gruppi di pulsanti, nei menu a discesa e negli elenchi. I campi di sola lettura restano bloccati. Scegli **Applica**, poi **Salva copia…**. I campi restano compilabili. Puoi riordinare le pagine del modulo, ma devi conservarle tutte una sola volta e tenere il modulo separato dagli altri PDF. Se il modulo è un'immagine o un foglio senza campi, usa **Testo** per scrivere negli spazi vuoti.
+Puoi scrivere su una o più righe, spuntare caselle e scegliere opzioni nei gruppi di pulsanti, nei menu a discesa e negli elenchi. I campi di sola lettura restano bloccati. Scegli **Applica**, poi **Salva copia…**. I campi restano compilabili. Puoi riordinare le pagine del modulo, ma devi conservarle tutte una sola volta e tenere il modulo separato dagli altri PDF. Se il modulo è un'immagine o un foglio senza campi, usa **Aggiungi elemento → Testo** per scrivere negli spazi vuoti.
 
 ### Pagine e annotazioni
 
-- Trascina le miniature o usa le frecce per riordinare le pagine. **Pagine** permette di ruotare, duplicare, spostare, eliminare, inserire un foglio vuoto e aggiungere numeri nell'ordine corrente. **Aggiungi PDF** o il trascinamento di altri PDF accodano le loro pagine.
-- Con **Pagine → Estrai pagine…** puoi salvare una selezione come `3, 1-2, 5`. La copia rispetta l'ordine richiesto. **PagSu/PagGiù** cambia pagina. I tasti **−/+** regolano lo zoom e un clic sulla percentuale adatta la pagina alla finestra.
-- **Testo**, **Penna**, **Evidenzia**, **Forme** e **Immagine** aggiungono elementi. Usa **Seleziona** per spostarli, ridimensionarli, duplicarli o eliminarli. **Ritaglia** cambia l'area visibile e lascia recuperabili le parti nascoste. Per oscurare dati riservati serve una vera cancellazione del contenuto.
-- Con **Firma** disegna nel riquadro, scegli **Posiziona firma** e fai clic sulla pagina. Puoi anche importare un'immagine, ad esempio un PNG trasparente. Il disegno è riutilizzabile nella sessione. La firma grafica è priva di certificato digitale.
+- Trascina le miniature o usa le frecce per riordinare le pagine. **Gestisci pagine** permette di ruotare, duplicare, spostare, eliminare, inserire un foglio vuoto e aggiungere numeri nell'ordine corrente. **Aggiungi PDF** o il trascinamento di altri PDF accodano le loro pagine.
+- Con **Gestisci pagine → Estrai pagine…** puoi salvare una selezione come `3, 1-2, 5`. La copia rispetta l'ordine richiesto. **PagSu/PagGiù** cambia pagina. Usa **Ctrl + rotella** sopra la pagina per ingrandire attorno al puntatore. Tieni premuta la rotella e trascina per spostarti. I gesti funzionano anche durante la modifica del testo e la compilazione dei moduli. Un clic sulla percentuale adatta la pagina alla finestra.
+- Apri **Aggiungi elemento** per inserire testo, tratti di penna, evidenziazioni, forme e immagini. Termina lo strumento con **Fine** se è ancora attivo. Seleziona gli elementi per spostarli, ridimensionarli, duplicarli o eliminarli. **Ritaglia pagina** cambia l'area visibile e lascia recuperabili le parti nascoste. Per oscurare dati riservati serve una vera cancellazione del contenuto.
+- Con **Aggiungi elemento → Firma…** disegna nel riquadro, scegli **Posiziona firma** e fai clic sulla pagina. Puoi anche importare un'immagine, ad esempio un PNG trasparente. Il disegno è riutilizzabile nella sessione. La firma grafica è priva di certificato digitale.
 - **Ctrl+Z** annulla e **Ctrl+Y** ripete. **Salva copia…** o **Ctrl+S** richiede un nome libero. Gli elementi aggiunti diventano contenuto della pagina, il testo aggiunto resta selezionabile. Riaprendo la copia non puoi più spostare i singoli elementi come nella sessione originale.
 
 Il limite è 10.000 pagine. Se unisci più PDF o cambi l'insieme delle pagine, la copia perde segnalibri, tag di accessibilità e metadati del catalogo. L'editor rifiuta PDF protetti, moduli XFA e documenti già firmati digitalmente.

@@ -1,6 +1,6 @@
 //! Interactive editor. A preview owns the exact bytes later saved by the worker.
 use crate::theme::{self, FluentIcon};
-use eframe::egui::{self, RichText};
+use eframe::egui;
 use image::RgbaImage;
 use std::{
     path::{Path, PathBuf},
@@ -297,6 +297,10 @@ impl ImageEditor {
         self.source_texture = None;
         self.preview_texture = None;
         self.detail_cache = None;
+        self.detail = false;
+        self.zoom = 1.;
+        self.crop_start = None;
+        self.crop_drag = None;
         self.notice = None;
         self.changed();
     }
@@ -490,141 +494,79 @@ impl ImageEditor {
         self.start_pending(ctx);
         theme::sync_window_theme(ctx);
         let mut action = None;
-        let mut save_requested = false;
+        let mut save_requested =
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
         let saving = self.saving();
+        let colors = theme::palette(ctx);
+        let compact = theme::compact_options(ctx);
         egui::TopBottomPanel::top("image_editor_navigation")
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::palette(ctx).canvas)
-                    .inner_margin(egui::Margin::symmetric(20, 12)),
-            )
+            .frame(theme::editor_header(ctx))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(
-                            !saving,
-                            egui::Button::new(theme::icon(FluentIcon::Back, 16.0)).frame(false),
-                        )
-                        .on_hover_text(tr("Indietro", "Back"))
-                        .clicked()
-                    {
+                    let title = if self.is_text() {
+                        tr("Impagina testo", "Lay out text")
+                    } else {
+                        tr("Editor immagini", "Image editor")
+                    };
+                    if theme::editor_back(ui, !saving, title) {
                         action = Some(EditorAction::Back);
                     }
-                    ui.label(theme::heading(
-                        if self.is_text() {
-                            tr("Impagina testo", "Lay out text")
-                        } else {
-                            tr("Modifica immagine", "Edit image")
-                        },
-                        theme::SUBTITLE,
-                    ));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
+                        save_requested |= ui
                             .add_enabled(
                                 self.can_save(),
-                                egui::Button::new(if saving {
-                                    tr("Salvataggio…", "Saving…")
-                                } else {
-                                    tr("Salva con nome…", "Save as…")
-                                }),
+                                theme::primary_save(
+                                    ctx,
+                                    if saving {
+                                        tr("Salvataggio…", "Saving…")
+                                    } else {
+                                        tr("Salva con nome…", "Save as…")
+                                    },
+                                ),
                             )
-                            .clicked()
-                        {
-                            save_requested = true;
+                            .on_hover_text(tr("Ctrl+S · Salva una copia", "Ctrl+S · Save a copy"))
+                            .clicked();
+                        if let Some(input) = &self.input {
+                            theme::editor_filename(ui, input);
                         }
                     });
                 });
             });
-        egui::SidePanel::left("image_editor_options").exact_width(345.0).resizable(false).frame(
-            egui::Frame::new().fill(theme::palette(ctx).canvas).inner_margin(16)
-        ).show(ctx, |ui| {
-            egui::ScrollArea::vertical().id_salt("image_editor_options_scroll").show(ui, |ui| {
-                ui.add_enabled_ui(!saving, |ui| {
-                    self.source_controls(ui);
-                    ui.add_space(8.0);
-                    let mut changed = false;
-                    theme::show_card(ui, |ui| {
-                        ui.label(theme::heading(tr("Uscita", "Output"), theme::BODY));
-                        if self.is_text() {
-                            ui.label(tr("PDF · testo impaginato", "PDF · laid-out text"));
-                        } else {
-                            let old = self.settings.format;
-                            egui::ComboBox::from_id_salt("editor_output_format").selected_text(self.settings.format.label()).show_ui(ui, |ui| {
-                                for format in &self.formats { ui.selectable_value(&mut self.settings.format, *format, format.label()); }
-                            });
-                            if old != self.settings.format {
-                                changed = true;
-                                if self.settings.format == OutputFormat::Pdf {
-                                    self.settings.image.page.get_or_insert_with(PageLayoutSettings::default);
-                                }
+        egui::SidePanel::right("image_editor_options").exact_width(370.0).resizable(false)
+            .frame(egui::Frame::new().fill(colors.canvas).inner_margin(egui::Margin::symmetric(16, if compact {10} else {20})))
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().id_salt("image_editor_options_scroll").show(ui, |ui| {
+                    ui.add_enabled_ui(!saving, |ui| {
+                        ui.spacing_mut().item_spacing.y = if compact {7.} else {10.};
+                        self.source_controls(ui);
+                        let mut changed = self.output_controls(ui);
+                        if !self.is_text() {
+                            let dimensions = self.source_dimensions();
+                            let edit = self.settings.image.edit.get_or_insert_with(ImageEditSettings::default);
+                            changed |= edit_controls(ui,edit,dimensions,&mut self.crop_mode);
+                        }
+                        if self.settings.format == OutputFormat::Pdf {
+                            let text = self.is_text();
+                            let page = self.settings.image.page.get_or_insert_with(PageLayoutSettings::default);
+                            changed |= page_controls(ui,page,text);
+                        }
+                        if changed { self.changed(); }
+                        theme::setting_card(ui,tr("Profilo","Profile"), |ui| {
+                            let name = ui.add(egui::TextEdit::singleline(&mut self.profile_name).hint_text(tr("Nome del profilo","Profile name")).char_limit(40).desired_width(f32::INFINITY));
+                            ui.checkbox(&mut self.profile_menu,tr("Mostra in Converti in","Show in Convert to"));
+                            let ready = !self.profile_name.trim().is_empty();
+                            let save = theme::primary_save(ui.ctx(), if self.profile_id.is_some() {tr("Aggiorna profilo","Update profile")} else {tr("Salva profilo","Save profile")}).min_size(egui::vec2(ui.available_width(),32.));
+                            if ui.add_enabled(ready, save).clicked() || (ready && name.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                                action = Some(EditorAction::SaveProfile{id:self.profile_id.clone(),name:self.profile_name.clone(), show_in_menu:self.profile_menu, settings:self.settings.clone()});
                             }
-                        }
-                        if !self.formats.contains(&self.settings.format) {
-                            ui.colored_label(theme::palette(ctx).error, tr("Abilita questo formato nelle Impostazioni del programma per salvare.", "Enable this format in the app Settings to save."));
-                        }
-                        if !self.is_text() && matches!(self.settings.format, OutputFormat::Jpg | OutputFormat::Webp | OutputFormat::Pdf) {
-                            let adaptive=self.settings.format!=OutputFormat::Pdf&&effective_byte_limit(&self.settings).is_some();
-                            changed |= ui.add(egui::Slider::new(&mut self.settings.image.quality, 1..=100).text(if adaptive{tr("Qualità massima", "Maximum quality")}else{tr("Qualità", "Quality")})).changed();
-                        } else if !self.is_text() {
-                            ui.label(tr("PNG conserva i pixel senza perdita.", "PNG preserves pixels losslessly."));
-                        }
-                        {
-                            let mut byte_limit = effective_byte_limit(&self.settings);
-                            let mut limited = byte_limit.is_some();
-                            if ui.checkbox(&mut limited, tr("Peso massimo", "Maximum file size")).changed() {
-                                byte_limit = limited.then_some(300_000);
-                                set_byte_limit(&mut self.settings, byte_limit);
-                                changed = true;
+                            if ui.add_sized([ui.available_width(),32.],egui::Button::new(tr("Usa queste impostazioni","Use these settings")).wrap())
+                                .on_hover_text(tr("Imposta queste opzioni come predefinite per le conversioni.","Set these as default conversion settings.")).clicked() {
+                                action = Some(EditorAction::SetDefaults(self.settings.clone()));
                             }
-                            if let Some(max_bytes) = byte_limit {
-                                let mut kb = max_bytes as f64 / 1000.0;
-                                if ui.add(egui::DragValue::new(&mut kb).range(0.1..=1_000_000.0).speed(1.0).suffix(" kB")).changed() {
-                                    set_byte_limit(&mut self.settings, Some((kb * 1000.0).round() as u64)); changed = true;
-                                }
-                                if self.settings.format==OutputFormat::Pdf {
-                                    ui.label(tr("1 kB = 1.000 byte. Per rientrare nel limite PDF regola qualità, dimensioni o DPI.", "1 kB = 1,000 bytes. Adjust quality, dimensions or DPI to meet the PDF limit."));
-                                } else if self.settings.format==OutputFormat::Png {
-                                    ui.label(tr("PNG è senza perdita. Per ridurre il peso abilita la riduzione delle dimensioni.", "PNG is lossless. Allow smaller dimensions to reduce the file size."));
-                                    if let Some(edit) = &mut self.settings.image.edit {
-                                        changed |= ui.checkbox(&mut edit.allow_downsize, tr("Riduci anche le dimensioni se necessario", "Also reduce dimensions if necessary")).changed();
-                                    }
-                                } else {
-                                    ui.label(tr("1 kB = 1.000 byte. La qualità viene adattata al limite.", "1 kB = 1,000 bytes. Quality is adjusted to meet the limit."));
-                                    if let Some(edit) = &mut self.settings.image.edit {
-                                        changed |= ui.checkbox(&mut edit.allow_downsize, tr("Riduci anche le dimensioni se necessario", "Also reduce dimensions if necessary")).changed();
-                                    }
-                                }
-                            }
-                        }
-                    });
-                    if !self.is_text() {
-                        ui.add_space(8.0);
-                        let dimensions = self.source_dimensions();
-                        let edit = self.settings.image.edit.get_or_insert_with(ImageEditSettings::default);
-                        changed |= edit_controls(ui, edit, dimensions, &mut self.crop_mode);
-                    }
-                    if self.settings.format == OutputFormat::Pdf {
-                        ui.add_space(8.0);
-                        let text = self.is_text();
-                        let page = self.settings.image.page.get_or_insert_with(PageLayoutSettings::default);
-                        changed |= page_controls(ui, page, text);
-                    }
-                    if changed { self.changed(); }
-                    ui.add_space(8.0);
-                    theme::show_card(ui, |ui| {
-                        ui.label(theme::heading(tr("Salva le mie impostazioni", "Save my settings"), theme::BODY));
-                        ui.add(egui::TextEdit::singleline(&mut self.profile_name).hint_text(tr("Per esempio: Salva per web", "For example: Save for web")).char_limit(40));
-                        ui.checkbox(&mut self.profile_menu, tr("Mostra in Converti in", "Show in Convert to"));
-                        if ui.add_enabled(!self.profile_name.trim().is_empty(), theme::primary_save(ui.ctx(), if self.profile_id.is_some() { tr("Aggiorna profilo", "Update profile") } else { tr("Salva profilo", "Save profile") })).clicked() {
-                            action = Some(EditorAction::SaveProfile { id: self.profile_id.clone(), name: self.profile_name.clone(), show_in_menu: self.profile_menu, settings: self.settings.clone() });
-                        }
-                        if ui.add(egui::Button::new(tr("Usa come impostazioni predefinite", "Use as default settings")).wrap()).clicked() {
-                            action = Some(EditorAction::SetDefaults(self.settings.clone()));
-                        }
+                        });
                     });
                 });
             });
-        });
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -681,32 +623,133 @@ impl ImageEditor {
         action
     }
 
-    fn source_controls(&mut self, ui: &mut egui::Ui) {
-        theme::show_card(ui, |ui| {
-            ui.label(theme::heading(
-                if self.is_text() {
-                    tr("Testo", "Text")
-                } else {
-                    tr("Immagine originale", "Original image")
-                },
-                theme::BODY,
-            ));
-            if let Some(input) = &self.input {
-                ui.add(
-                    egui::Label::new(input.file_name().unwrap_or_default().to_string_lossy())
-                        .truncate(),
-                )
-                .on_hover_text(display_path(input));
+    fn output_controls(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        let text = self.is_text();
+        theme::setting_card(ui, tr("Formato", "Format"), |ui| {
+            if text {
+                ui.label(tr("PDF · testo impaginato", "PDF · laid-out text"));
+            } else {
+                let old = self.settings.format;
+                egui::ComboBox::from_id_salt("editor_output_format")
+                    .width(ui.available_width())
+                    .selected_text(self.settings.format.label())
+                    .show_ui(ui, |ui| {
+                        for format in &self.formats {
+                            ui.selectable_value(&mut self.settings.format, *format, format.label());
+                        }
+                    });
+                if old != self.settings.format {
+                    changed = true;
+                    if self.settings.format == OutputFormat::Pdf {
+                        self.settings
+                            .image
+                            .page
+                            .get_or_insert_with(PageLayoutSettings::default);
+                    }
+                }
             }
-            if let Some((width, height)) = self.source_dimensions() {
-                ui.label(format!("{width} × {height} px"));
+            if !self.formats.contains(&self.settings.format) {
+                ui.colored_label(
+                    theme::palette(ui.ctx()).error,
+                    tr(
+                        "Abilita questo formato nelle Impostazioni del programma per salvare.",
+                        "Enable this format in the app Settings to save.",
+                    ),
+                );
+            }
+        });
+        let mut limit = effective_byte_limit(&self.settings);
+        let mut limited = limit.is_some();
+        let quality = !text && self.settings.format != OutputFormat::Png;
+        let title = if !quality {
+            tr("Dimensione file", "File size")
+        } else if limited && self.settings.format != OutputFormat::Pdf {
+            tr("Qualità massima", "Maximum quality")
+        } else {
+            tr("Qualità", "Quality")
+        };
+        theme::setting_card(ui, title, |ui| {
+            if quality {
+                changed |= theme::editor_slider(
+                    ui,
+                    (ui.available_width() - 82.).max(100.),
+                    true,
+                    egui::Slider::new(&mut self.settings.image.quality, 1..=100).suffix("%"),
+                )
+                .changed();
+            } else if !text {
+                ui.weak(tr(
+                    "PNG conserva i pixel senza perdita.",
+                    "PNG preserves pixels losslessly.",
+                ));
             }
             if ui
-                .button(if self.is_text() {
-                    tr("Apri TXT…", "Open TXT…")
+                .checkbox(&mut limited, tr("Peso massimo", "Maximum file size"))
+                .changed()
+            {
+                limit = limited.then_some(300_000);
+                set_byte_limit(&mut self.settings, limit);
+                changed = true;
+            }
+            if let Some(bytes) = limit {
+                let mut kb = bytes as f64 / 1000.;
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut kb)
+                            .range(0.1..=1_000_000.)
+                            .speed(1.)
+                            .suffix(" kB"),
+                    )
+                    .changed()
+                {
+                    set_byte_limit(&mut self.settings, Some((kb * 1000.).round() as u64));
+                    changed = true;
+                }
+                if self.settings.format == OutputFormat::Pdf {
+                    ui.weak(if text {
+                        tr(
+                            "Se il PDF è troppo grande, modifica il testo o le opzioni del foglio.",
+                            "If the PDF is too large, adjust the text or page settings.",
+                        )
+                    } else {
+                        tr(
+                            "Regola qualità, dimensioni o DPI per rispettare il limite.",
+                            "Adjust quality, dimensions or DPI to meet the limit.",
+                        )
+                    });
                 } else {
-                    tr("Apri immagine…", "Open image…")
-                })
+                    if let Some(edit) = &mut self.settings.image.edit {
+                        changed |= ui
+                            .checkbox(
+                                &mut edit.allow_downsize,
+                                tr(
+                                    "Riduci anche le dimensioni se necessario",
+                                    "Also reduce dimensions if necessary",
+                                ),
+                            )
+                            .changed();
+                    }
+                    if quality {
+                        ui.weak(tr(
+                            "La qualità si adatta al limite di peso.",
+                            "Quality is adjusted to meet the size limit.",
+                        ));
+                    }
+                }
+            }
+        });
+        changed
+    }
+
+    fn source_controls(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(theme::heading(tr("Opzioni","Options"),theme::SUBTITLE));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add(egui::Button::new(theme::button_text(FluentIcon::Folder,
+                    if self.is_text() { tr("Apri TXT…", "Open TXT…") } else { tr("Apri immagine…", "Open image…") },
+                    theme::palette(ui.ctx()).text)))
                 .on_hover_text(if self.is_text() {
                     tr("I file TXT devono essere UTF-8.", "TXT files must use UTF-8.")
                 } else {
@@ -731,6 +774,12 @@ impl ImageEditor {
                     self.set_input(path);
                 }
             }
+            });
+        });
+        if !self.is_text() {
+            return;
+        }
+        theme::setting_card(ui, tr("Testo", "Text"), |ui| {
             let loading = self.pending_load
                 || self
                     .task
@@ -744,7 +793,11 @@ impl ImageEditor {
                         ui.add_enabled(
                             !loading,
                             egui::TextEdit::multiline(text)
-                                .desired_rows(9)
+                                .desired_rows(if theme::compact_options(ui.ctx()) {
+                                    5
+                                } else {
+                                    8
+                                })
                                 .desired_width(f32::INFINITY)
                                 .char_limit(2_000_000)
                                 .hint_text(tr(
@@ -767,10 +820,16 @@ impl ImageEditor {
                 if self.crop_mode && !self.is_text() {
                     tr("Ritaglio sull’originale", "Crop the original")
                 } else {
-                    tr("Anteprima del risultato", "Result preview")
+                    tr("Anteprima", "Preview")
                 },
                 theme::SUBTITLE,
             ));
+            if let Some((width, height)) = self.source_dimensions() {
+                ui.weak(trf!(
+                    "Originale · {width} × {height} px",
+                    "Original · {width} × {height} px"
+                ));
+            }
             if self.task.is_some() || self.dirty {
                 ui.spinner();
                 ui.label(tr("Aggiornamento…", "Updating…"));
@@ -803,8 +862,8 @@ impl ImageEditor {
                         ui.label(format!("{} × {} px", encoded.width, encoded.height));
                         if let Some(quality) = encoded.effective_quality {
                             ui.label(trf!(
-                                "Qualità effettiva {quality}",
-                                "Effective quality {quality}"
+                                "Qualità effettiva {quality}%",
+                                "Effective quality {quality}%"
                             ));
                         }
                     }
@@ -855,41 +914,57 @@ impl ImageEditor {
                 });
             }
         }
-        ui.horizontal(|ui| {
+        let can_detail = self.crop_mode && matches!(self.content, Content::Image(Some(_)))
+            || self
+                .preview
+                .as_ref()
+                .is_some_and(|preview| matches!(preview.as_ref(), PreviewData::Image(_)));
+        if !can_detail {
+            self.detail = false;
+            self.detail_cache = None;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.;
             if ui
-                .selectable_label(!self.detail, tr("Adatta", "Fit"))
+                .selectable_label(!self.detail && self.zoom == 1., tr("Adatta", "Fit"))
                 .clicked()
             {
                 self.detail = false;
                 self.detail_cache = None;
-                self.zoom = 1.0;
+                self.zoom = 1.;
             }
-            let can_detail = self.crop_mode && matches!(self.content, Content::Image(Some(_)))
-                || self
-                    .preview
-                    .as_ref()
-                    .is_some_and(|preview| matches!(preview.as_ref(), PreviewData::Image(_)));
-            if !can_detail {
-                self.detail = false;
-                self.detail_cache = None;
-            }
-            if ui
-                .add_enabled(
-                    can_detail,
-                    egui::Button::new(tr("Dettaglio 1:1", "Detail 1:1")).selected(self.detail),
-                )
-                .clicked()
+            if can_detail
+                && ui
+                    .add(egui::Button::selectable(self.detail, "1:1"))
+                    .on_hover_text(tr(
+                        "Un pixel dell’immagine per ogni pixel dello schermo.",
+                        "One image pixel per screen pixel.",
+                    ))
+                    .clicked()
             {
                 self.detail = true;
             }
-            if self.detail && can_detail {
-                ui.label(tr(
-                    "1 pixel immagine = 1 pixel schermo · usa le barre per scorrere",
-                    "1 image pixel = 1 screen pixel · use the scroll bars to pan",
+            ui.separator();
+            if self.detail {
+                ui.weak(tr(
+                    "Usa le barre per scorrere.",
+                    "Use the scroll bars to pan.",
                 ));
             } else {
-                ui.label(tr("Zoom anteprima", "Preview zoom"));
-                ui.add(egui::Slider::new(&mut self.zoom, 0.25..=3.0).show_value(false));
+                ui.label("Zoom");
+                theme::editor_slider(
+                    ui,
+                    (ui.available_width() - 65.).clamp(75., 150.),
+                    true,
+                    egui::Slider::new(&mut self.zoom, 0.25..=3.).show_value(false),
+                );
+                if ui
+                    .button(format!("{:.0}%", self.zoom * 100.))
+                    .on_hover_text(tr("Reimposta lo zoom", "Reset zoom"))
+                    .clicked()
+                {
+                    self.zoom = 1.;
+                }
             }
         });
     }
@@ -920,7 +995,10 @@ impl ImageEditor {
             return;
         };
         if crop {
-            ui.label(tr("Trascina sull’immagine per scegliere il ritaglio. Puoi anche impostare le percentuali a sinistra.", "Drag on the image to choose a crop. You can also set percentages on the left."));
+            ui.weak(tr(
+                "Trascina per selezionare l’area. Disattiva il ritaglio per vedere il risultato.",
+                "Drag to select an area. Exit crop mode to see the result.",
+            ));
         }
         // Keep the existing source/encoded snapshot alive without cloning its raster.
         let source = match &self.content {
@@ -938,6 +1016,14 @@ impl ImageEditor {
         };
         let detail = self.detail && detail_pixels.is_some();
         let available = ui.available_size().max(egui::vec2(120.0, 120.0));
+        let palette = theme::palette(ui.ctx());
+        ui.painter().rect(
+            ui.available_rect_before_wrap(),
+            theme::CARD_RADIUS,
+            palette.card,
+            egui::Stroke::new(1.0_f32, palette.stroke),
+            egui::StrokeKind::Inside,
+        );
         egui::ScrollArea::both()
             .id_salt(("editor_preview_pan", detail, crop))
             .auto_shrink([false, false])
@@ -955,6 +1041,7 @@ impl ImageEditor {
                     native * fit * self.zoom
                 };
                 let inset = ((available.x - size.x) * 0.5).max(0.0);
+                ui.add_space(((available.y - size.y) * 0.5).max(0.));
                 ui.horizontal_top(|ui| {
                     ui.add_space(inset);
                     let (id, allocated) = ui.allocate_space(size);
@@ -1063,6 +1150,24 @@ impl ImageEditor {
                                         selection.bottom as f32 * size.y,
                                     ),
                             );
+                            for (min, max) in [
+                                (rect.min, egui::pos2(rect.right(), rectangle.top())),
+                                (egui::pos2(rect.left(), rectangle.bottom()), rect.max),
+                                (
+                                    egui::pos2(rect.left(), rectangle.top()),
+                                    rectangle.left_bottom(),
+                                ),
+                                (
+                                    rectangle.right_top(),
+                                    egui::pos2(rect.right(), rectangle.bottom()),
+                                ),
+                            ] {
+                                ui.painter().rect_filled(
+                                    egui::Rect::from_min_max(min, max),
+                                    0.,
+                                    egui::Color32::from_black_alpha(105),
+                                );
+                            }
                             ui.painter().rect_stroke(
                                 rectangle,
                                 0.0,
@@ -1410,40 +1515,66 @@ fn edit_controls(
     crop_mode: &mut bool,
 ) -> bool {
     let mut changed = false;
-    theme::show_card(ui, |ui| {
-        ui.label(theme::heading(tr("Ritaglio", "Crop"), theme::BODY));
-        ui.checkbox(
-            crop_mode,
-            tr(
-                "Seleziona area nell’anteprima",
-                "Select an area in the preview",
-            ),
-        );
-        if ui.button(tr("Immagine intera", "Entire image")).clicked() {
-            edit.crop = None;
-            changed = true;
-        }
+    theme::setting_card(ui, tr("Ritaglio", "Crop"), |ui| {
+        ui.horizontal(|ui| {
+            let label = if *crop_mode {
+                tr("Mostra risultato", "Show result")
+            } else {
+                tr("Seleziona area", "Select area")
+            };
+            if ui
+                .add_enabled(
+                    dimensions.is_some(),
+                    egui::Button::new(label).selected(*crop_mode),
+                )
+                .on_hover_text(tr(
+                    "Trascina sull’originale per scegliere l’area da mantenere.",
+                    "Drag on the original to choose the area to keep.",
+                ))
+                .clicked()
+            {
+                *crop_mode = !*crop_mode;
+            }
+            if ui
+                .add_enabled(
+                    edit.crop.is_some(),
+                    egui::Button::new(tr("Ripristina", "Reset")),
+                )
+                .clicked()
+            {
+                edit.crop = None;
+                *crop_mode = false;
+                changed = true;
+            }
+        });
         if let Some(crop) = &mut edit.crop {
-            for (label, edge) in [
-                (tr("Sinistra", "Left"), &mut crop.left),
-                (tr("Alto", "Top"), &mut crop.top),
-                (tr("Destra", "Right"), &mut crop.right),
-                (tr("Basso", "Bottom"), &mut crop.bottom),
+            for pair in [
+                [
+                    (tr("Sinistra", "Left"), &mut crop.left),
+                    (tr("Destra", "Right"), &mut crop.right),
+                ],
+                [
+                    (tr("Alto", "Top"), &mut crop.top),
+                    (tr("Basso", "Bottom"), &mut crop.bottom),
+                ],
             ] {
-                let mut percent = *edge * 100.0;
-                ui.horizontal(|ui| {
-                    ui.label(label);
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut percent)
-                                .range(0.0..=100.0)
-                                .speed(0.2)
-                                .suffix(" %"),
-                        )
-                        .changed()
-                    {
-                        *edge = percent / 100.0;
-                        changed = true;
+                ui.columns(2, |cols| {
+                    for (ui, (label, edge)) in cols.iter_mut().zip(pair) {
+                        let mut percent = *edge * 100.;
+                        ui.label(label);
+                        if ui
+                            .add_sized(
+                                [ui.available_width(), 30.],
+                                egui::DragValue::new(&mut percent)
+                                    .range(0.0..=100.0)
+                                    .speed(0.2)
+                                    .suffix(" %"),
+                            )
+                            .changed()
+                        {
+                            *edge = percent / 100.;
+                            changed = true;
+                        }
                     }
                 });
             }
@@ -1459,12 +1590,13 @@ fn edit_controls(
                         .round()
                 ));
             }
+            ui.weak(tr(
+                "Il profilo applica il ritaglio in percentuale a ogni immagine.",
+                "Profiles apply the same relative crop to each image.",
+            ));
         }
-        ui.label(RichText::new(tr("Un ritaglio salvato nel profilo si riapplica alla stessa area relativa di ogni immagine.", "A crop saved in a profile applies to the same relative area of each image.")).small().weak());
     });
-    ui.add_space(8.0);
-    theme::show_card(ui, |ui| {
-        ui.label(theme::heading(tr("Scala", "Scale"), theme::BODY));
+    theme::setting_card(ui, tr("Dimensioni", "Dimensions"), |ui| {
         let mut enabled = edit.resize.is_some();
         if ui
             .checkbox(&mut enabled, tr("Ridimensiona", "Resize"))
@@ -1477,92 +1609,92 @@ fn edit_controls(
             changed = true;
         }
         if let Some(resize) = &mut edit.resize {
-            for (label, value, initial) in [
-                (
-                    tr("Larghezza", "Width"),
-                    &mut resize.width,
-                    dimensions.map_or(1080, |d| d.0),
-                ),
-                (
-                    tr("Altezza", "Height"),
-                    &mut resize.height,
-                    dimensions.map_or(1080, |d| d.1),
-                ),
-            ] {
-                ui.horizontal(|ui| {
+            ui.columns(2, |cols| {
+                let allow_w = resize.height.is_some();
+                let allow_h = resize.width.is_some();
+                for (ui, (label, value, initial, allow)) in cols.iter_mut().zip([
+                    (
+                        tr("Larghezza", "Width"),
+                        &mut resize.width,
+                        dimensions.map_or(1080, |d| d.0),
+                        allow_w,
+                    ),
+                    (
+                        tr("Altezza", "Height"),
+                        &mut resize.height,
+                        dimensions.map_or(1080, |d| d.1),
+                        allow_h,
+                    ),
+                ]) {
                     let mut active = value.is_some();
-                    if ui.checkbox(&mut active, label).changed() {
+                    if ui
+                        .add_enabled(allow, egui::Checkbox::new(&mut active, label))
+                        .changed()
+                    {
                         *value = active.then_some(initial);
                         changed = true;
                     }
                     if let Some(value) = value {
                         changed |= ui
-                            .add(
+                            .add_sized(
+                                [ui.available_width(), 32.],
                                 egui::DragValue::new(value)
                                     .range(1..=image_edit::MAX_SIDE)
                                     .speed(1)
                                     .suffix(" px"),
                             )
                             .changed();
+                    } else {
+                        ui.weak(tr("Automatica", "Automatic"));
                     }
-                });
+                }
+            });
+            if resize.width.is_some() && resize.height.is_some() {
+                changed |= ui
+                    .checkbox(
+                        &mut resize.keep_aspect,
+                        tr("Mantieni proporzioni", "Keep aspect ratio"),
+                    )
+                    .changed();
+                if resize.keep_aspect {
+                    ui.weak(tr(
+                        "L’immagine rientra nei limiti indicati.",
+                        "The image fits within these dimensions.",
+                    ));
+                }
             }
-            changed |= ui
-                .checkbox(
-                    &mut resize.keep_aspect,
-                    tr("Mantieni proporzioni", "Keep aspect ratio"),
-                )
-                .changed();
-            ui.label(
-                RichText::new(tr(
-                    "Con entrambi i valori, l’immagine entra nelle dimensioni indicate.",
-                    "With both values, the image fits within the specified dimensions.",
-                ))
-                .small()
-                .weak(),
-            );
         }
     });
-    ui.add_space(8.0);
-    theme::show_card(ui, |ui| {
-        ui.label(theme::heading(
-            tr("Tela e sfondo", "Canvas and background"),
-            theme::BODY,
-        ));
+    theme::setting_card(ui, tr("Tela e sfondo", "Canvas and background"), |ui| {
         let mut enabled = edit.canvas.is_some();
         if ui
-            .checkbox(
-                &mut enabled,
-                tr(
-                    "Inserisci in una risoluzione diversa",
-                    "Place on a different canvas size",
-                ),
-            )
+            .checkbox(&mut enabled, tr("Personalizza la tela", "Customize canvas"))
             .changed()
         {
             edit.canvas = enabled.then(CanvasSettings::default);
             changed = true;
         }
         if let Some(canvas) = &mut edit.canvas {
-            ui.horizontal(|ui| {
-                changed |= ui
-                    .add(
-                        egui::DragValue::new(&mut canvas.width)
-                            .range(1..=image_edit::MAX_SIDE)
-                            .prefix(tr("L ", "W "))
-                            .suffix(" px"),
-                    )
-                    .changed();
-                changed |= ui
-                    .add(
-                        egui::DragValue::new(&mut canvas.height)
-                            .range(1..=image_edit::MAX_SIDE)
-                            .prefix("H ")
-                            .suffix(" px"),
-                    )
-                    .changed();
+            ui.columns(2, |cols| {
+                for (ui, (label, value)) in cols.iter_mut().zip([
+                    (tr("Larghezza", "Width"), &mut canvas.width),
+                    (tr("Altezza", "Height"), &mut canvas.height),
+                ]) {
+                    ui.label(label);
+                    changed |= ui
+                        .add_sized(
+                            [ui.available_width(), 32.],
+                            egui::DragValue::new(value)
+                                .range(1..=image_edit::MAX_SIDE)
+                                .suffix(" px"),
+                        )
+                        .changed();
+                }
             });
+            ui.label(tr("Adattamento", "Fit"));
             egui::ComboBox::from_id_salt("canvas_fit")
+                .width(ui.available_width())
+                .truncate()
                 .selected_text(match canvas.fit {
                     CanvasFit::None => tr("Dimensioni già impostate", "Keep current image size"),
                     CanvasFit::Contain => tr("Adatta dentro la tela", "Fit inside the canvas"),
@@ -1591,7 +1723,10 @@ fn edit_controls(
                         )
                         .changed();
                 });
+            ui.label(tr("Posizione", "Position"));
             egui::ComboBox::from_id_salt("canvas_anchor")
+                .width(ui.available_width())
+                .truncate()
                 .selected_text(anchor_name(canvas.anchor))
                 .show_ui(ui, |ui| {
                     for anchor in [
@@ -1628,16 +1763,16 @@ fn edit_controls(
                     )
                     .changed();
             });
+            ui.label(tr("Colore sfondo", "Background color"));
             ui.horizontal_wrapped(|ui| {
-                ui.label(tr("Colore sfondo", "Background color"));
                 changed |= ui
                     .color_edit_button_srgba_unmultiplied(&mut canvas.background)
                     .changed();
-                if ui.small_button(tr("Bianco", "White")).clicked() {
+                if ui.button(tr("Bianco", "White")).clicked() {
                     canvas.background = [255, 255, 255, 255];
                     changed = true;
                 }
-                if ui.small_button(tr("Trasparente", "Transparent")).clicked() {
+                if ui.button(tr("Trasparente", "Transparent")).clicked() {
                     canvas.background = [0, 0, 0, 0];
                     changed = true;
                 }
@@ -1661,8 +1796,7 @@ fn anchor_name(anchor: CanvasAnchor) -> &'static str {
 }
 fn page_controls(ui: &mut egui::Ui, page: &mut PageLayoutSettings, text: bool) -> bool {
     let mut changed = false;
-    theme::show_card(ui, |ui| {
-        ui.label(theme::heading(tr("Foglio", "Page"), theme::BODY));
+    theme::setting_card(ui, tr("Foglio", "Page"), |ui| {
         ui.horizontal(|ui| {
             changed |= ui
                 .selectable_value(&mut page.paper, PaperSize::A4, "A4")
@@ -1714,7 +1848,10 @@ fn page_controls(ui: &mut egui::Ui, page: &mut PageLayoutSettings, text: bool) -
                         .speed(0.05),
                 )
                 .changed();
+            ui.label(tr("Allineamento", "Alignment"));
             egui::ComboBox::from_id_salt("page_align")
+                .width(ui.available_width())
+                .truncate()
                 .selected_text(match page.align {
                     TextAlign::Left => tr("Allinea a sinistra", "Align left"),
                     TextAlign::Center => tr("Centra testo", "Center text"),

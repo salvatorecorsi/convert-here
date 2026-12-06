@@ -241,7 +241,7 @@ pub(crate) fn extract_text(
     Ok(text)
 }
 
-fn adjacent_tessdata(executable: &Path, language: &str) -> Result<Option<PathBuf>> {
+pub(crate) fn adjacent_tessdata(executable: &Path, language: &str) -> Result<Option<PathBuf>> {
     let Some(parent) = executable.parent() else {
         return Ok(None);
     };
@@ -265,6 +265,30 @@ fn adjacent_tessdata(executable: &Path, language: &str) -> Result<Option<PathBuf
     Ok(Some(tessdata))
 }
 
+pub(crate) fn tesseract_command(
+    input: &Path,
+    output_base: &Path,
+    engine: (&Path, Option<&Path>),
+    language: &str,
+    psm: u8,
+    dpi: u32,
+) -> Command {
+    let mut command = Command::new(engine.0);
+    command.arg(input).arg(output_base);
+    if let Some(tessdata) = engine.1 {
+        command.arg("--tessdata-dir").arg(tessdata);
+    }
+    command.args([
+        "-l",
+        language,
+        "--psm",
+        &psm.to_string(),
+        "--dpi",
+        &dpi.to_string(),
+    ]);
+    command
+}
+
 fn recognize_image(
     input: &Path,
     stage: &Path,
@@ -276,19 +300,14 @@ fn recognize_image(
     cancelled(cancel)?;
     let output_base = stage.join("recognized");
     let output_path = output_base.with_extension("txt");
-    let mut command = Command::new(engine.0);
-    command.arg(input).arg(&output_base);
-    if let Some(tessdata) = engine.1 {
-        command.arg("--tessdata-dir").arg(tessdata);
-    }
-    command.args([
-        "-l",
+    let command = tesseract_command(
+        input,
+        &output_base,
+        engine,
         &settings.ocr.language,
-        "--psm",
-        "3",
-        "--dpi",
-        &settings.pdf.dpi.to_string(),
-    ]);
+        3,
+        settings.pdf.dpi,
+    );
     run_process(command, cancel, None, progress).context(tr(
         "OCR non riuscito: controlla Tesseract e i modelli delle lingue selezionate",
         "OCR failed: check Tesseract and the selected language models",

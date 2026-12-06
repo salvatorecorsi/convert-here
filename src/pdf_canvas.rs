@@ -191,62 +191,45 @@ impl Canvas {
         if self.selected.is_some_and(|i| i >= page.marks.len()) {
             self.deselect();
         }
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.;
-            ui.spacing_mut().button_padding.x = 8.;
-            for tool in [Tool::Select, Tool::Text, Tool::Ink, Tool::Highlight] {
+        theme::menu_button(ui, tr("Aggiungi elemento", "Add element"), |ui| {
+            for tool in [Tool::Text, Tool::Ink, Tool::Highlight] {
                 if ui
                     .selectable_label(self.tool == tool, tool.name())
                     .clicked()
                 {
                     self.choose(tool);
+                    ui.close();
                 }
             }
-            let shapes = [Tool::Rectangle, Tool::Ellipse, Tool::Line, Tool::Arrow];
-            let label = if shapes.contains(&self.tool) {
-                self.tool.name()
-            } else {
-                tr("Forme", "Shapes")
-            };
-            ui.menu_button(
-                theme::button_text(
-                    theme::FluentIcon::ChevronDown,
-                    label,
-                    theme::palette(ui.ctx()).text,
-                ),
-                |ui| {
-                    for tool in shapes {
-                        if ui
-                            .selectable_label(self.tool == tool, tool.name())
-                            .clicked()
-                        {
-                            self.choose(tool);
-                            ui.close();
-                        }
-                    }
-                },
-            );
-            if ui.button(tr("Immagine", "Image")).clicked() {
+            if ui.button(tr("Immagine…", "Image…")).clicked() {
+                ui.close();
                 self.import_image();
             }
-            if ui.button(tr("Firma", "Sign")).clicked() {
+            if ui.button(tr("Firma…", "Signature…")).clicked() {
+                ui.close();
                 self.signature = Some(Signature {
                     strokes: self.saved_signature.clone(),
                     drawing: false,
                 });
             }
-            if ui
-                .selectable_label(self.tool == Tool::Crop, Tool::Crop.name())
-                .clicked()
-            {
-                self.choose(Tool::Crop);
-            }
-            if page.crop.is_some() && ui.button(tr("Ripristina pagina", "Reset crop")).clicked() {
-                page.crop = None;
-                changed = true;
+            ui.separator();
+            for tool in [Tool::Rectangle, Tool::Ellipse, Tool::Line, Tool::Arrow] {
+                if ui
+                    .selectable_label(self.tool == tool, tool.name())
+                    .clicked()
+                {
+                    self.choose(tool);
+                    ui.close();
+                }
             }
         });
-
+        if self.tool != Tool::Select && self.tool != Tool::Crop {
+            theme::section_title(ui, self.tool.name(), |ui| {
+                if ui.button(tr("Fine", "Done")).clicked() {
+                    self.choose(Tool::Select);
+                }
+            });
+        }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 7.;
             ui.spacing_mut().interact_size.y = 25.;
@@ -257,7 +240,7 @@ impl Canvas {
                     Tool::Select => { ui.weak(tr("Seleziona un elemento aggiunto per spostarlo, ridimensionarlo o modificarlo.", "Select an added item to move, resize or edit it.")); }
                     Tool::Stamp => { ui.strong(tr("Fai clic sulla pagina per posizionare.", "Click the page to place.")); }
                     Tool::Text => { ui.weak(tr("Fai clic sulla pagina per scrivere.", "Click the page to add text.")); }
-                    Tool::Crop => { ui.weak(tr("Trascina sull’area da mantenere. Il ritaglio nasconde il resto, senza cancellarlo.", "Drag across the area to keep. Cropping hides content without erasing it.")); }
+                    Tool::Crop => {}
                     Tool::Highlight => {
                         ui.color_edit_button_srgb(&mut self.highlight);
                         ui.weak(tr("Trascina sull’area da evidenziare.", "Drag across the area to highlight."));
@@ -282,6 +265,44 @@ impl Canvas {
         changed
     }
 
+    pub fn crop_controls(&mut self, ui: &mut Ui, page: &mut EditPage) -> bool {
+        let crop = self.tool == Tool::Crop;
+        let size = [ui.available_width(), 32.];
+        if ui
+            .add_sized(
+                size,
+                egui::Button::new(if crop {
+                    tr("Annulla ritaglio", "Cancel crop")
+                } else {
+                    tr("Ritaglia pagina", "Crop page")
+                })
+                .selected(crop),
+            )
+            .clicked()
+        {
+            self.choose(if crop { Tool::Select } else { Tool::Crop });
+        }
+        if self.tool == Tool::Crop {
+            ui.weak(tr(
+                "Trascina sull’area da mantenere. Il resto rimarrà nascosto nel PDF.",
+                "Drag over the area to keep. The rest stays hidden in the PDF.",
+            ));
+        }
+        if page.crop.is_some()
+            && ui
+                .add_sized(
+                    size,
+                    egui::Button::new(tr("Ripristina pagina", "Reset crop")),
+                )
+                .clicked()
+        {
+            self.choose(Tool::Select);
+            page.crop = None;
+            return true;
+        }
+        false
+    }
+
     fn properties(&mut self, ui: &mut Ui, page: &mut EditPage, index: usize) -> bool {
         let mut changed = false;
         let mark = &mut page.marks[index];
@@ -290,7 +311,7 @@ impl Canvas {
         }
         match &mark.kind {
             MarkKind::Text { .. } => {
-                if ui.button(tr("Modifica testo", "Edit text")).clicked() {
+                if ui.button(tr("Modifica elemento", "Edit element")).clicked() {
                     self.edit_text(mark, index);
                 }
             }
@@ -380,7 +401,11 @@ impl Canvas {
                 accepted = ui
                     .add_enabled(
                         fits && !draft.text.trim().is_empty(),
-                        egui::Button::new(tr("Applica", "Apply")),
+                        theme::primary_button(
+                            ctx,
+                            theme::FluentIcon::Check,
+                            tr("Applica", "Apply"),
+                        ),
                     )
                     .clicked();
                 cancel |= ui.button(tr("Annulla", "Cancel")).clicked();
@@ -456,7 +481,7 @@ impl Canvas {
                 import = ui.button(tr("Importa immagine", "Import image")).clicked();
             });
             ui.horizontal_wrapped(|ui| {
-                place = ui.add_enabled(!signature.strokes.is_empty(), egui::Button::new(tr("Posiziona firma", "Place signature"))).clicked();
+                place = ui.add_enabled(!signature.strokes.is_empty(), theme::primary_button(ctx,theme::FluentIcon::Check,tr("Posiziona firma", "Place signature"))).clicked();
                 cancel |= ui.button(tr("Annulla", "Cancel")).clicked();
             });
         });

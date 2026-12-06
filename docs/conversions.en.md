@@ -92,20 +92,26 @@ In Explorer, select one or more PDFs and choose **Convert to → Custom settings
 
 Open a page and choose **Edit text**. Search the original text and correct individual fragments in the side panel. **Replace all** matches exact text within each fragment on the current page and is case-sensitive.
 
-Choose **Apply** and check the spacing in the preview. The editor replaces text in its original position without reflowing the paragraph. It may switch to a fallback font if the original font lacks some characters. Scans and unsupported text encodings require OCR or the source document.
+Choose **Apply** and check the spacing in the preview. The editor replaces text in its original position without reflowing the paragraph. It may switch to a fallback font if the original font lacks some characters. For scanned pages or unsupported encodings you can switch to text recognition.
+
+### Correct a scanned page
+
+Under **Edit text**, expand **Text recognition (OCR)**. This panel opens automatically when the page has no editable text. Choose Italian, English or both. If Poppler or Tesseract is missing, the editor offers to install it. Confirm the download, then choose **Scan page**. Recognition runs locally on the current page only.
+
+Click a highlighted line to correct it. You can find and replace text or choose **Copy all text**. Review the result before choosing **Apply**. Only changed lines get a white background and selectable replacement text. The font may change. The original image remains in the PDF, so this feature is unsuitable for redaction.
 
 ### Fill out a form
 
 Open a single PDF with interactive **AcroForm** fields and choose **Fill form**. Search by field name or click a field in the preview to jump to it in the side panel. The **P.** button takes you to the field's page. An asterisk marks required fields.
 
-Enter single-line or multiline text, tick checkboxes and select options in radio groups, drop-down menus and lists. Read-only fields stay locked. Choose **Apply**, then **Save copy…**. The saved fields remain interactive. You can reorder form pages, but you must keep each page exactly once and keep the form separate from other PDFs. For a scanned or static form, use **Text** to write in the blanks.
+Enter single-line or multiline text, tick checkboxes and select options in radio groups, drop-down menus and lists. Read-only fields stay locked. Choose **Apply**, then **Save copy…**. The saved fields remain interactive. You can reorder form pages, but you must keep each page exactly once and keep the form separate from other PDFs. For a scanned or static form, use **Add element → Text** to write in the blanks.
 
 ### Pages and annotations
 
-- Drag thumbnails or use the arrows to reorder pages. The **Pages** menu lets you rotate, duplicate, move or delete pages, insert blank sheets and add page numbers in the current order. Use **Add PDF** or drop additional PDFs to append them.
-- Use **Pages → Extract pages…** to save a selection such as `3, 1-2, 5` in that order. **Page Up/Down** switches pages. Use **−/+** to zoom or click the percentage to fit the page.
-- Add text, ink, highlights, shapes and images. **Select** lets you move, resize, duplicate or delete added items. **Crop** changes the visible area and leaves hidden content recoverable. Use a dedicated redaction tool to remove sensitive data.
-- Choose **Sign**, draw in the pad, choose **Place signature** and click the page. You can also import an image such as a transparent PNG. The drawing is reusable within this session. Visual signatures have no digital certificate.
+- Drag thumbnails or use the arrows to reorder pages. The **Manage pages** menu lets you rotate, duplicate, move or delete pages, insert blank sheets and add page numbers in the current order. Use **Add PDF** or drop additional PDFs to append them.
+- Use **Manage pages → Extract pages…** to save a selection such as `3, 1-2, 5` in that order. **Page Up/Down** switches pages. Use **Ctrl + wheel** over the page to zoom around the pointer. Hold the wheel and drag to pan. These gestures also work while editing text or filling out a form. Click the percentage to fit the page.
+- Open **Add element** for text, ink, highlights, shapes and images. Choose **Done** if the tool is still active, then select an item to move, resize, duplicate or delete it. **Crop page** changes the visible area and leaves hidden content recoverable. Use a dedicated redaction tool to remove sensitive data.
+- Choose **Add element → Signature…**, draw in the pad, choose **Place signature** and click the page. You can also import an image such as a transparent PNG. The drawing is reusable within this session. Visual signatures have no digital certificate.
 - **Ctrl+Z** undoes and **Ctrl+Y** redoes. **Save copy…** or **Ctrl+S** requires a new filename. Added items become page content. Added text stays selectable. After reopening the copy, individual items can no longer be moved as they were in the original editing session.
 
 The limit is 10,000 pages. If you combine PDFs or change which pages are included, the copy loses outlines, accessibility tags and catalog metadata. The editor rejects protected PDFs, XFA forms and digitally signed documents.

@@ -6,7 +6,7 @@ use crate::{
     media_editor::{MediaEditor, MediaEditorAction},
     profile_manager::{ProfileManager, ProfileManagerAction},
     settings_ui::{self, EngineAction},
-    theme::{self, FluentIcon},
+    theme::{self, FluentIcon, compact_options, options_frame, section_title, setting_card},
 };
 use eframe::egui::{self, Color32, RichText};
 use serde::{Deserialize, Serialize};
@@ -703,7 +703,7 @@ impl ConverterApp {
         if !self.running {
             self.pdf_editor = Some(crate::pdf_editor::PdfEditor::new(
                 files,
-                self.tools.pdftoppm.clone(),
+                self.tools.clone(),
                 self.saved.settings.output_dir.clone(),
             ));
         }
@@ -1110,6 +1110,9 @@ impl ConverterApp {
                 }
             }
             self.tools = ToolPaths::configured(&self.saved.overrides);
+            if let Some(editor) = &mut self.pdf_editor {
+                editor.update_tools(&self.tools);
+            }
             self.settings_dirty = true;
             self.persist_with_force(true);
         }
@@ -1308,7 +1311,7 @@ impl ConverterApp {
             ui.label(RichText::new(tr("Le licenze dei motori restano incluse. Non occorrono abbonamenti o pagamenti.", "Engine licenses remain included. No subscription or payment is required.")).small().weak());
             ui.add_space(12.0);
             ui.horizontal(|ui| {
-                confirmed = ui.button(tr("Scarica e installa", "Download and install")).clicked();
+                confirmed = ui.add(theme::primary_button(ctx, FluentIcon::Check,tr("Scarica e installa", "Download and install"))).clicked();
                 dismissed = ui.button(tr("Annulla", "Cancel")).clicked();
             });
         });
@@ -3060,12 +3063,31 @@ impl eframe::App for ConverterApp {
         if let Some(editor) = &mut self.pdf_editor {
             match editor.show(ctx) {
                 crate::pdf_editor::Action::Stay => {}
-                action => {
+                crate::pdf_editor::Action::Back => {
                     self.pdf_editor = None;
-                    if matches!(action, crate::pdf_editor::Action::Engines) {
-                        self.view = MainView::Settings;
-                    }
                     ctx.request_repaint();
+                }
+                crate::pdf_editor::Action::Install { poppler, tesseract } => {
+                    let mut engines = Vec::new();
+                    if poppler {
+                        engines.push(RuntimeEngine::Poppler);
+                    }
+                    if tesseract {
+                        engines.push(RuntimeEngine::Tesseract);
+                    }
+                    self.runtime_notice = None;
+                    self.pending_runtime_install = Some(engines);
+                }
+            }
+            if self.pending_runtime_install.is_some() {
+                self.runtime_install_confirmation(ctx);
+            } else if self.runtime_install.is_some() || self.runtime_notice.is_some() {
+                egui::Modal::new(egui::Id::new("pdf-runtime-progress")).show(ctx, |ui| {
+                    ui.set_width(420.);
+                    self.runtime_install_progress(ui);
+                });
+                if self.runtime_install.is_some() {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
             }
             return;
@@ -3958,40 +3980,6 @@ fn info_bar(ui: &mut egui::Ui, message: &str, kind: InfoKind) {
             });
         });
     ui.add_space(6.0);
-}
-
-fn compact_options(ctx: &egui::Context) -> bool {
-    ctx.content_rect().height() < 715.
-}
-
-fn options_frame(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
-    let compact = compact_options(ui.ctx());
-    theme::card(ui.ctx())
-        .inner_margin(egui::Margin::symmetric(14, if compact { 7 } else { 12 }))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = if compact { 4. } else { 6. };
-            contents(ui);
-        });
-}
-
-// Keep a fixed title line so feedback never pushes the control being edited
-// away from the pointer, including while dragging an advanced slider.
-fn section_title(ui: &mut egui::Ui, title: &str, status: impl FnOnce(&mut egui::Ui)) {
-    ui.scope(|ui| {
-        ui.spacing_mut().interact_size.y = ui.text_style_height(&egui::TextStyle::Body);
-        ui.horizontal(|ui| {
-            ui.label(theme::heading(title, theme::BODY));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), status);
-        });
-    });
-}
-
-fn setting_card(ui: &mut egui::Ui, title: &str, controls: impl FnOnce(&mut egui::Ui)) {
-    options_frame(ui, |ui| {
-        section_title(ui, title, |_| {});
-        controls(ui);
-    });
 }
 
 fn duration_hms(duration: std::time::Duration) -> String {
