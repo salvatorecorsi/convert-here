@@ -1600,15 +1600,30 @@ pub(crate) fn run_process(
     let diagnostic = errors.join().unwrap_or_default();
     match result {
         Ok(status) if status.success() => Ok(()),
-        Ok(_) => bail!(crate::trf!(
-            "Conversione non riuscita: {}",
-            "Conversion failed: {}",
+        Ok(status) => {
             if diagnostic.trim().is_empty() {
-                "il convertitore si è interrotto"
-            } else {
-                diagnostic.trim()
+                let program = Path::new(cmd.get_program())
+                    .file_name()
+                    .unwrap_or(cmd.get_program())
+                    .to_string_lossy();
+                if let Some(code) = status.code() {
+                    bail!(crate::trf!(
+                        "Conversione non riuscita: {program} è terminato con il codice 0x{:08X}",
+                        "Conversion failed: {program} exited with code 0x{:08X}",
+                        code as u32
+                    ));
+                }
+                bail!(crate::trf!(
+                    "Conversione non riuscita: {program} si è interrotto",
+                    "Conversion failed: {program} stopped unexpectedly"
+                ));
             }
-        )),
+            bail!(crate::trf!(
+                "Conversione non riuscita: {}",
+                "Conversion failed: {}",
+                diagnostic.trim()
+            ));
+        }
         Err(e) => Err(e),
     }
 }

@@ -61,7 +61,7 @@ impl ToolPaths {
                 ])
             })
         {
-            self.whisper_model = Some(model);
+            self.whisper_model = Some(resolve_managed_path(model));
         }
         for (key, path) in overrides {
             let companion = match key.as_str() {
@@ -101,7 +101,7 @@ impl ToolPaths {
     }
 
     fn set(&mut self, key: &str, path: PathBuf) {
-        let path = executable_available(&path).then_some(path);
+        let path = executable_available(&path).then(|| resolve_managed_path(path));
         match key {
             "ffmpeg" => self.ffmpeg = path,
             "ffprobe" => self.ffprobe = path,
@@ -117,7 +117,7 @@ impl ToolPaths {
         }
     }
     fn set_model(&mut self, path: PathBuf) {
-        self.whisper_model = model_available(&path).then_some(path);
+        self.whisper_model = model_available(&path).then(|| resolve_managed_path(path));
     }
     /// Prerequisites depend on the source codec and explicit OCR choice.
     pub fn missing_for_input(&self, input: &Path, settings: &ConversionSettings) -> Option<String> {
@@ -244,7 +244,7 @@ fn find_whisper_model() -> Option<PathBuf> {
     if let Ok(executable) = std::env::current_exe() {
         roots.extend(application_roots(&executable));
     }
-    find_model_in_roots(&roots)
+    find_model_in_roots(&roots).map(resolve_managed_path)
 }
 
 fn find_model_in_roots(roots: &[PathBuf]) -> Option<PathBuf> {
@@ -265,6 +265,28 @@ fn find_model_in_roots(roots: &[PathBuf]) -> Option<PathBuf> {
 }
 
 fn find_tool(name: &str) -> Option<PathBuf> {
+    find_tool_path(name).map(resolve_managed_path)
+}
+
+// MSIX can redirect managed tools to the package's LocalCache. Windows
+// accepts the logical executable path in CreateProcess but can fail to find
+// adjacent DLLs. Child processes also lack access to redirected model files.
+// Use physical paths without changing saved preferences or discovery order.
+// Leave external tools and execution aliases alone.
+fn resolve_managed_path(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    if user_tools_directories()
+        .iter()
+        .any(|directory| path.starts_with(directory))
+        && let Ok(physical) = path.canonicalize()
+        && !crate::package::same_path(&physical, &path)
+    {
+        return physical;
+    }
+    path
+}
+
+fn find_tool_path(name: &str) -> Option<PathBuf> {
     let exe = executable_name(name);
     let mut roots = Vec::new();
     if let Some(root) = std::env::var_os("THE_CONVERTER_TOOLS").map(PathBuf::from)
