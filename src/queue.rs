@@ -1,5 +1,6 @@
 //! Persistent per-user quick-conversion queue. Explorer previews exist before any encoder starts.
 use crate::{
+    conversion_tray::{Action as TrayAction, Tray, View as TrayView},
     engine::{self, PreparedConversion},
     model::ConversionSettings,
     pending::PendingLink,
@@ -13,7 +14,10 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -23,6 +27,8 @@ const CANCELLED_RETENTION_MS: u64 = COMPLETED_RETENTION_MS;
 const FAILED_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 const MAX_TERMINAL_JOBS: usize = 300;
 const PROGRESS_PREVIEW_INTERVAL: Duration = Duration::from_secs(5);
+const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(75);
+const TRAY_SHOW_DELAY: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JobState {
@@ -745,6 +751,7 @@ pub fn run_worker() -> Result<()> {
             let saved = crate::i18n::initialize_from_preferences();
             crate::i18n::set_language(language.unwrap_or(saved));
         },
+        cfg!(windows),
     )
 }
 
@@ -759,7 +766,7 @@ fn run_worker_with_store(
     report: Option<&Path>,
     persist: impl FnMut(&Path, &StoredJob) -> Result<()>,
 ) -> Result<()> {
-    run_worker_with_store_and_language(root, report, persist, |_| {})
+    run_worker_with_store_and_language(root, report, persist, |_| {}, false)
 }
 
 fn run_worker_with_store_and_language(
@@ -767,6 +774,7 @@ fn run_worker_with_store_and_language(
     report: Option<&Path>,
     mut persist: impl FnMut(&Path, &StoredJob) -> Result<()>,
     mut refresh_language: impl FnMut(Option<crate::i18n::Language>),
+    show_tray: bool,
 ) -> Result<()> {
     let worker = open_lock(root, "worker.lock")?;
     match fs2::FileExt::try_lock_exclusive(&worker) {
@@ -893,15 +901,30 @@ fn run_worker_with_store_and_language(
             crate::i18n::tr("Conversione in corso…", "Converting…").to_owned();
         let plan = job.plan.clone();
         let tools = job.tools.clone();
+        let job_id = job.view.id.clone();
+        let file_name = job
+            .view
+            .input
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let (send_progress, receive_progress) = if show_tray {
+            let (sender, receiver) = mpsc::channel();
+            (Some(sender), Some(receiver))
+        } else {
+            (None, None)
+        };
         let conversion = thread::scope(|scope| {
             scope.spawn(|| {
-                while !finished.load(Ordering::Relaxed) {
-                    if cancellation.exists() {
-                        cancel.store(true, Ordering::Relaxed);
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(75));
-                }
+                watch_running_job(
+                    root,
+                    &job_id,
+                    &file_name,
+                    &cancel,
+                    &finished,
+                    receive_progress,
+                );
             });
             let result = engine::convert_prepared(&plan, &tools, &cancel, |progress| {
                 job.view.progress = if progress.fraction.is_finite() {
@@ -913,6 +936,9 @@ fn run_worker_with_store_and_language(
                 job.updated_at = now();
                 if last_snapshot.elapsed() >= Duration::from_millis(300) {
                     let _ = persist(root, &job);
+                    if let Some(sender) = &send_progress {
+                        let _ = sender.send((job.view.progress, job.view.message.clone()));
+                    }
                     last_snapshot = Instant::now();
                 }
                 let _ = update_progress_preview(
@@ -976,6 +1002,94 @@ fn run_worker_with_store_and_language(
             let _ = update_report(root, &job.batch_id, path);
         }
     }
+}
+
+fn watch_running_job(
+    root: &Path,
+    id: &str,
+    file_name: &str,
+    cancel: &AtomicBool,
+    finished: &AtomicBool,
+    updates: Option<mpsc::Receiver<(f32, String)>>,
+) {
+    let Ok(directory) = job_dir(root, id) else {
+        return;
+    };
+    let cancellation = directory.join("cancel");
+    let started = Instant::now();
+    // A separate tray per job also gives each native popup its own action
+    // receiver. A click from a finishing job cannot reach its successor.
+    let mut tray = None::<Tray>;
+    let mut progress = None;
+    let mut message = crate::i18n::tr("Conversione in corso…", "Converting…").to_owned();
+    let mut cancelling = false;
+    while !finished.load(Ordering::Relaxed) {
+        let mut refresh = false;
+        if !cancelling && cancellation.exists() {
+            cancel.store(true, Ordering::Relaxed);
+            cancelling = true;
+            refresh = true;
+        }
+        if let Some(updates) = &updates {
+            if let Some((fraction, status)) = updates.try_iter().last() {
+                progress = (fraction > 0.0).then_some(fraction);
+                message = status;
+                refresh = true;
+            }
+            // Avoid flashing an icon for jobs that finish almost immediately.
+            if tray.is_none() && started.elapsed() >= TRAY_SHOW_DELAY {
+                tray = Some(Tray::new());
+                refresh = true;
+            }
+        }
+        if let Some(tray) = &mut tray {
+            while let Some(action) = tray.take_action() {
+                if finished.load(Ordering::Relaxed) {
+                    return;
+                }
+                match action {
+                    TrayAction::Open => {
+                        let _ = open_status_window(id);
+                    }
+                    TrayAction::Cancel if !cancelling => {
+                        cancel.store(true, Ordering::Relaxed);
+                        // Keep the existing on-disk cancellation request as
+                        // well as the immediate signal to the active converter.
+                        let _ = cancel_at(root, id);
+                        cancelling = true;
+                        refresh = true;
+                    }
+                    TrayAction::Cancel => {}
+                }
+            }
+            if refresh {
+                tray.set(Some(TrayView::conversion(
+                    file_name, &message, progress, cancelling,
+                )));
+            }
+        }
+        thread::sleep(WORKER_POLL_INTERVAL);
+    }
+}
+
+fn open_status_window(id: &str) -> Result<()> {
+    let executable = std::env::current_exe()?;
+    let target = crate::package::preview_target(&executable);
+    let launch = |target: &Path| {
+        Command::new(target)
+            .args(["--queue-job", id])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+    };
+    if let Err(error) = launch(&target) {
+        if target == executable {
+            return Err(error.into());
+        }
+        launch(&executable)?;
+    }
+    Ok(())
 }
 
 fn update_progress_preview(
@@ -1076,8 +1190,14 @@ mod tests {
             ids.push(queued.id);
         }
         let mut observed = Vec::new();
-        run_worker_with_store_and_language(&root, None, store, |language| observed.push(language))
-            .unwrap();
+        run_worker_with_store_and_language(
+            &root,
+            None,
+            store,
+            |language| observed.push(language),
+            false,
+        )
+        .unwrap();
         assert_eq!(observed, expected);
         for id in ids {
             let job = load(&root, &id).unwrap();

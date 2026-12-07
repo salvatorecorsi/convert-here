@@ -20,6 +20,7 @@ use std::sync::{
 use the_converter::platform::display_path;
 use the_converter::{
     conversion_profiles::{ConversionProfile, ConversionProfiles, MAX_PREFERENCES_BYTES},
+    conversion_tray::{Action as TrayAction, Tray, View as TrayView},
     engine,
     model::{
         ConversionSettings, CsvDelimiter, MediaKind, OutputFormat, PdfAction, VideoCodec,
@@ -144,6 +145,44 @@ pub fn launch_queue_status(job_id: String, startup_warning: Option<String>) -> e
             Ok(Box::new(app))
         }),
     )
+}
+
+/// Restore the current window without waiting for egui to repaint it.
+pub(crate) fn conversion_window(
+    ctx: &egui::Context,
+    _frame: &eframe::Frame,
+) -> impl Fn() + Send + Sync + 'static + use<> {
+    #[cfg(windows)]
+    let window = {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        _frame
+            .window_handle()
+            .ok()
+            .and_then(|handle| match handle.as_raw() {
+                RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+                _ => None,
+            })
+    };
+    let ctx = ctx.clone();
+    move || {
+        #[cfg(windows)]
+        if let Some(window) = window {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindowAsync,
+            };
+            let window = window as windows_sys::Win32::Foundation::HWND;
+            // Windows accepts these calls from a thread other than the window's owner.
+            unsafe {
+                if IsIconic(window) != 0 {
+                    ShowWindowAsync(window, SW_RESTORE);
+                }
+                SetForegroundWindow(window);
+            }
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        ctx.request_repaint();
+    }
 }
 
 pub(crate) fn app_icon() -> egui::IconData {
@@ -1423,7 +1462,7 @@ impl ConverterApp {
         None
     }
 
-    fn start(&mut self, ctx: &egui::Context) {
+    fn start(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         if self.running || self.items.is_empty() {
             return;
         }
@@ -1459,15 +1498,43 @@ impl ConverterApp {
         self.conversion_started = Some(std::time::Instant::now());
         self.conversion_elapsed = std::time::Duration::ZERO;
         self.notice = None;
+        let show_window = conversion_window(ctx, frame);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
+            let tray_cancel = cancel.clone();
+            let tray_ctx = ctx.clone();
+            let mut tray = Tray::with_actions(move |action| match action {
+                TrayAction::Open => show_window(),
+                TrayAction::Cancel => {
+                    tray_cancel.store(true, Ordering::Relaxed);
+                    tray_ctx.request_repaint();
+                }
+            });
+            let total = paths.len();
             for (index, path) in paths.into_iter().enumerate() {
                 if cancel.load(Ordering::Relaxed) {
                     break;
                 }
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                tray.set(Some(TrayView::batch(
+                    &name,
+                    tr("Preparazione…", "Preparing…"),
+                    None,
+                    index + 1,
+                    total,
+                    false,
+                )));
                 let _ = sender.send(Event::Started(index));
                 ctx.request_repaint();
                 let result = engine::convert(&path, &settings, &tools, &cancel, |progress| {
+                    tray.set(Some(TrayView::batch(
+                        &name,
+                        &progress.message,
+                        Some(progress.fraction),
+                        index + 1,
+                        total,
+                        cancel.load(Ordering::Relaxed),
+                    )));
                     let _ =
                         sender.send(Event::Progress(index, progress.fraction, progress.message));
                     ctx.request_repaint();
@@ -1480,6 +1547,7 @@ impl ConverterApp {
                 let _ = sender.send(event);
                 ctx.request_repaint();
             }
+            drop(tray);
             let _ = sender.send(Event::End);
             ctx.request_repaint();
         });
@@ -2832,7 +2900,7 @@ impl ConverterApp {
         ui.add_space(4.0);
     }
 
-    fn footer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn footer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, frame: &eframe::Frame) {
         let colors = theme::palette(ctx);
         let done = self
             .items
@@ -2942,7 +3010,7 @@ impl ConverterApp {
                         )
                         .clicked()
                     {
-                        self.start(ctx);
+                        self.start(ctx, frame);
                     }
                 }
             });
@@ -3100,7 +3168,7 @@ impl eframe::App for ConverterApp {
             return;
         }
         if let Some(editor) = &mut self.media_editor {
-            let action = editor.show(ctx);
+            let action = editor.show(ctx, frame);
             if let Some(action) = action {
                 self.editor_action(match action {
                     MediaEditorAction::Back => EditorAction::Back,
@@ -3208,7 +3276,7 @@ impl eframe::App for ConverterApp {
                             .stroke(egui::Stroke::new(1.0_f32, colors.stroke))
                             .inner_margin(egui::Margin::symmetric(24, 16)),
                     )
-                    .show(ctx, |ui| self.footer(ui, ctx));
+                    .show(ctx, |ui| self.footer(ui, ctx, frame));
             }
             if self.view == MainView::Files {
                 egui::SidePanel::right("settings")

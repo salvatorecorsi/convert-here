@@ -14,6 +14,7 @@ use std::{
     },
 };
 use the_converter::{
+    conversion_tray::{Action as TrayAction, Tray, View as TrayView},
     engine::Progress,
     model::{ConversionSettings, OutputFormat, PdfAction},
     pdf_merge::{self, PreparedPdfMerge},
@@ -227,7 +228,7 @@ impl PdfMergeApp {
         });
     }
 
-    fn merge(&mut self) {
+    fn merge(&mut self, open_window: impl Fn() + Send + Sync + 'static) {
         if self.is_busy() {
             return;
         }
@@ -248,12 +249,30 @@ impl PdfMergeApp {
             fraction: 0.0,
             message: tr("Creazione del PDF unico…", "Creating merged PDF…").into(),
         };
+        let initial_progress = self.progress.clone();
+        let name = tr("Unione PDF", "PDF merge");
         self.begin_worker(Work::Merging, move |sender, cancel| {
+            let tray_cancel = cancel.clone();
+            let mut tray = Tray::with_actions(move |action| match action {
+                TrayAction::Open => open_window(),
+                TrayAction::Cancel => tray_cancel.store(true, Ordering::Relaxed),
+            });
+            let mut update_tray = |progress: &Progress| {
+                tray.set(Some(TrayView::conversion(
+                    name,
+                    &progress.message,
+                    Some(progress.fraction),
+                    cancel.load(Ordering::Relaxed),
+                )));
+            };
+            update_tray(&initial_progress);
             let result =
                 pdf_merge::merge_prepared(&prepared, &pages, &settings, &cancel, |progress| {
+                    update_tray(&progress);
                     let _ = sender.try_send(Event::Progress(progress));
                 })
                 .map_err(|error| format!("{error:#}"));
+            drop(tray);
             let history_warning =
                 record_merge_history(history, input, &result, cancel.load(Ordering::Relaxed))
                     .err()
@@ -388,7 +407,7 @@ impl PdfMergeApp {
             .unwrap_or_else(|| tr("Accanto al primo file", "Next to the first file").into())
     }
 
-    fn footer(&mut self, ui: &mut egui::Ui) {
+    fn footer(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
         let colors = theme::palette(ui.ctx());
         ui.label(theme::heading(
             tr("Destinazione del PDF unico", "Merged PDF destination"),
@@ -447,7 +466,7 @@ impl PdfMergeApp {
                     )
                     .clicked()
                 {
-                    self.merge();
+                    self.merge(crate::app::conversion_window(ui.ctx(), frame));
                 }
             } else if ui
                 .button(tr("Riprepara pagine", "Prepare pages again"))
@@ -460,7 +479,7 @@ impl PdfMergeApp {
 }
 
 impl eframe::App for PdfMergeApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         theme::sync_window_theme(ctx);
         self.receive_events();
         if ctx.input(|input| input.viewport().close_requested()) {
@@ -490,7 +509,7 @@ impl eframe::App for PdfMergeApp {
                     .stroke(egui::Stroke::new(1.0_f32, colors.stroke))
                     .inner_margin(20),
             )
-            .show(ctx, |ui| self.footer(ui));
+            .show(ctx, |ui| self.footer(ui, frame));
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(colors.canvas).inner_margin(20))
             .show(ctx, |ui| {

@@ -1,6 +1,14 @@
 # Microsoft Store: stato della submission
 
-## Preparazione di Convert Here 0.9.0 per lo Store 1.0.10.0
+## Convert Here 0.9.2 / Store 1.0.11.0
+
+Il nuovo pacchetto x64 aggiunge l’icona di avanzamento e annullamento nell’area di notifica e corregge l’avvio di Poppler nelle installazioni Store già configurate. [Novità in italiano](release-notes-0.9.2.md) · [English release notes](release-notes-0.9.2.en.md).
+
+## Convert Here 0.9.0 / Store 1.0.10.0
+
+La versione Store 1.0.10.0 è stata pubblicata ed è stata verificata come installata sul PC. Su questa versione è stato riprodotto il problema di caricamento di Poppler che viene corretto nella 1.0.11.0.
+
+### Preparazione del pacchetto 1.0.10.0
 
 Aggiornamento x64 per la stessa identità di Convert Here. La versione Store 1.0.9.0 è stata verificata su un PC con il pacchetto installato dallo Store. Le [novità](release-notes-0.9.0.md) sono disponibili anche [in inglese](release-notes-0.9.0.en.md). La preparazione locale del pacchetto 1.0.10.0 precede l’invio e la certificazione in Partner Center.
 

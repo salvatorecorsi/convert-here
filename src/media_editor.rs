@@ -14,6 +14,7 @@ use std::{
     time::Duration,
 };
 use the_converter::{
+    conversion_tray::{Action as TrayAction, Tray, View as TrayView},
     engine::Progress,
     i18n::tr,
     media_preview::{self, MediaPreview},
@@ -1103,7 +1104,7 @@ impl MediaEditor {
         }
         Ok(settings)
     }
-    fn save_dialog(&mut self, ctx: &egui::Context) {
+    fn save_dialog(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         let settings = match self.current_settings() {
             Ok(settings) => settings,
             Err(error) => {
@@ -1145,7 +1146,28 @@ impl MediaEditor {
             fraction: 0.0,
             message: tr("Salvataggio del file…", "Saving the file…").into(),
         };
+        let open_window = crate::app::conversion_window(&ctx, frame);
+        let initial_progress = self.progress.clone();
+        let name = destination
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
         self.begin(Work::Save, move |sender, cancel| {
+            let tray_cancel = cancel.clone();
+            let mut tray = Tray::with_actions(move |action| match action {
+                TrayAction::Open => open_window(),
+                TrayAction::Cancel => tray_cancel.store(true, Ordering::Relaxed),
+            });
+            let mut update_tray = |progress: &Progress| {
+                tray.set(Some(TrayView::conversion(
+                    &name,
+                    &progress.message,
+                    Some(progress.fraction),
+                    cancel.load(Ordering::Relaxed),
+                )));
+            };
+            update_tray(&initial_progress);
             let result = media_preview::save(
                 &input,
                 &destination,
@@ -1154,11 +1176,13 @@ impl MediaEditor {
                 &stamp,
                 &cancel,
                 |progress| {
+                    update_tray(&progress);
                     let _ = sender.try_send(Event::Progress(progress));
                     ctx.request_repaint();
                 },
             )
             .map_err(|error| format!("{error:#}"));
+            drop(tray);
             let cancelled = cancel.load(Ordering::Relaxed);
             let history_warning =
                 record_history(history, input, settings.format, &result, cancelled)
@@ -1537,7 +1561,11 @@ impl MediaEditor {
         }
     }
 
-    pub(crate) fn show(&mut self, ctx: &egui::Context) -> Option<MediaEditorAction> {
+    pub(crate) fn show(
+        &mut self,
+        ctx: &egui::Context,
+        frame: &eframe::Frame,
+    ) -> Option<MediaEditorAction> {
         self.receive(ctx);
         if self.pending_prepare && !self.is_busy() && !self.closing && !self.back_when_idle {
             self.prepare(ctx);
@@ -1682,7 +1710,7 @@ impl MediaEditor {
             }
         }
         if save && !self.is_busy() {
-            self.save_dialog(ctx);
+            self.save_dialog(ctx, frame);
         }
         let action = if (defaults || profile) && !self.is_busy() {
             self.current_settings().ok().map(|settings| {
