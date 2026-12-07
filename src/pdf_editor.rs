@@ -351,7 +351,7 @@ pub(crate) enum Action {
 enum Event {
     Added(Import),
     Content(SourcePage, Items, Option<String>),
-    Recognized(SourcePage, Vec<pdf_ocr::Line>),
+    Recognized(SourcePage, Vec<pdf_ocr::Line>, bool),
     Revised(SourcePage, tempfile::NamedTempFile),
     Saved {
         path: PathBuf,
@@ -361,6 +361,8 @@ enum Event {
 }
 #[derive(Clone, Copy)]
 enum Dialog {
+    #[cfg(windows)]
+    Ai(SourcePage),
     Leave(Action),
     Extract,
     Move,
@@ -371,6 +373,8 @@ pub(crate) struct PdfEditor {
     panel: Option<Panel>,
     tools: ToolPaths,
     scan_cancel: Option<Arc<AtomicBool>>,
+    #[cfg(windows)]
+    ai_settings: crate::settings_ui::AiSettings,
     output_dir: Option<PathBuf>,
     previews: Previews,
     canvas: Canvas,
@@ -383,6 +387,12 @@ pub(crate) struct PdfEditor {
     error: Option<String>,
     output: Option<PathBuf>,
     closing: bool,
+}
+
+// Rendering the immutable source would otherwise bypass the editor's masks.
+#[cfg(windows)]
+fn ai_page_ready(page: &EditPage, key: SourcePage) -> bool {
+    page.source == Some(key) && page.crop.is_none() && page.marks.is_empty()
 }
 
 fn zoom_controls(ui: &mut egui::Ui, zoom: &mut f32) {
@@ -413,6 +423,8 @@ impl PdfEditor {
             },
             tools,
             scan_cancel: None,
+            #[cfg(windows)]
+            ai_settings: Default::default(),
             canvas: Canvas::default(),
             work: Some(task(move || prepare(paths, 0, MAX_PAGES).map(Event::Added))),
             dialog: None,
@@ -459,8 +471,9 @@ impl PdfEditor {
                     self.error = Some(e);
                 }
             }
-            Ok(Event::Recognized(key, lines)) => {
+            Ok(Event::Recognized(key, lines, ai)) => {
                 let mut result = Panel::from_ocr(key, lines);
+                result.ai_result = ai;
                 if let Some(previous) = &self.panel {
                     result.language = previous.language;
                 }
@@ -570,6 +583,11 @@ impl PdfEditor {
             Request::Install { poppler, tesseract } => {
                 action = Action::Install { poppler, tesseract };
             }
+            #[cfg(windows)]
+            Request::AskAi => {
+                self.ai_settings = Default::default();
+                self.dialog = Some(Dialog::Ai(key));
+            }
             Request::Scan(language) => {
                 let snapshot = self.session.book.sources[key.0].snapshot.clone();
                 let size = self.session.book.pages[current].size;
@@ -586,7 +604,7 @@ impl PdfEditor {
                         &language,
                         &cancel,
                     )?;
-                    Ok(Event::Recognized(key, lines))
+                    Ok(Event::Recognized(key, lines, false))
                 }));
                 ctx.request_repaint();
                 return Action::Stay;
@@ -1238,6 +1256,49 @@ impl PdfEditor {
         let response = egui::Modal::new("pdf-dialog".into()).show(ctx, |ui| {
             ui.set_width(360.);
             match dialog {
+                #[cfg(windows)]
+                Dialog::Ai(key) => {
+                    ui.set_width(410.);
+                    let book = &self.session.book;
+                    let page = &book.pages[book.current];
+                    let n = book.current + 1;
+                    ui.heading(trf!("Scansione AI · Pagina {n}", "AI scan · Page {n}"));
+                    if !ai_page_ready(page, key) {
+                        ui.label(tr(
+                            "Per evitare di inviare contenuti nascosti da ritagli o elementi aggiunti, salva una copia e riaprila prima della scansione AI.",
+                            "To avoid sending content hidden by cropping or added elements, save and reopen a copy before using AI.",
+                        ));
+                    } else if !self.ai_settings.configured() {
+                        self.ai_settings.show(ui);
+                    } else {
+                        ui.label(tr(
+                            "OpenAI riceverà un’immagine di questa pagina per riconoscere il testo con GPT-4.1 mini. L’uso dell’API può avere un costo.",
+                            "OpenAI will receive an image of this page for text recognition with GPT-4.1 mini. API charges may apply.",
+                        ));
+                        ui.weak(tr(
+                            "Prosegui solo se puoi condividere il contenuto. Dopo l’invio, annullare non ritira la richiesta.",
+                            "Continue only if you can share the content. Cancelling after sending cannot recall the request.",
+                        ));
+                        if ui.add(theme::primary_button(ctx, FluentIcon::Export,
+                            tr("Invia pagina a OpenAI", "Send page to OpenAI"))).clicked()
+                            && let Some(renderer) = self.tools.pdftoppm.clone()
+                            && self.panel.as_ref().is_some_and(|p| p.source == key && !p.dirty() && !p.is_form())
+                        {
+                            let snapshot = book.sources[key.0].snapshot.clone();
+                            let size = page.size;
+                            let cancel = Arc::new(AtomicBool::new(false));
+                            self.scan_cancel = Some(cancel.clone());
+                            self.work = Some(task(move || {
+                                let lines = the_converter::ai_ocr::recognize(
+                                    &renderer, snapshot.path(), key.1, size, &cancel,
+                                )?;
+                                Ok(Event::Recognized(key, lines, true))
+                            }));
+                            self.dialog = None;
+                            ctx.request_repaint();
+                        }
+                    }
+                }
                 Dialog::Leave(to) => {
                     ui.heading(tr("Modifiche non salvate", "Unsaved changes"));
                     ui.label(tr(
@@ -1300,6 +1361,10 @@ impl PdfEditor {
         if response.should_close() {
             self.dialog = None;
         }
+        #[cfg(windows)]
+        if self.dialog.is_none() {
+            self.ai_settings = Default::default();
+        }
         action
     }
 
@@ -1342,6 +1407,11 @@ impl PdfEditor {
                                 .clicked()
                             {
                                 cancel.store(true, Ordering::Relaxed);
+                                // A synchronous HTTPS receive can still be pending. The
+                                // detached worker owns its snapshot and cannot apply edits.
+                                self.work = None;
+                                self.scan_cancel = None;
+                                ctx.request_repaint();
                             }
                         } else {
                             ui.label(tr("Preparazione del PDF…", "Preparing PDF…"));
@@ -1504,6 +1574,22 @@ mod tests {
             crop: None,
             marks: vec![],
         })
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ai_requires_the_confirmed_unmasked_page() {
+        let mut session = Session::default();
+        let mut page = sheet(350.);
+        Arc::make_mut(&mut page).source = Some((0, 2));
+        assert!(ai_page_ready(&page, (0, 2)));
+        assert!(!ai_page_ready(&page, (0, 1)));
+        Arc::make_mut(&mut page).crop = Some([0., 0., 100., 100.]);
+        assert!(!ai_page_ready(&page, (0, 2)));
+        Arc::make_mut(&mut page).crop = None;
+        session.book.pages.push(page);
+        session.number_pages();
+        assert!(!ai_page_ready(&session.book.pages[0], (0, 2)));
     }
 
     #[test]

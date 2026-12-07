@@ -1,8 +1,8 @@
 # Convert Here — informativa sulla privacy / privacy statement
 
-Informativa aggiornata al **6 dicembre 2026**. Descrive conversione, OCR, trascrizione locale e installazione facoltativa dei motori di Convert Here. Per versioni e disponibilità, consulta lo [stato delle pubblicazioni](store-submission.md).
+Informativa aggiornata al **7 dicembre 2026**. Descrive conversione, OCR, trascrizione locale e installazione facoltativa dei motori di Convert Here. Per versioni e disponibilità, consulta lo [stato delle pubblicazioni](store-submission.md).
 
-Updated **6 December 2026**. Covers conversion, OCR, local speech transcription and optional engine installation in Convert Here. See the [publication record](store-submission.md) for versions and availability.
+Updated **7 December 2026**. Covers conversion, OCR, local speech transcription and optional engine installation in Convert Here. See the [publication record](store-submission.md) for versions and availability.
 
 | Dato | Valore |
 | --- | --- |
@@ -17,13 +17,13 @@ Updated **6 December 2026**. Covers conversion, OCR, local speech transcription 
 
 ### File e conversioni
 
-Convert Here legge i file che scegli tramite Esplora file, selettore o trascinamento e crea i risultati nella destinazione configurata. Conversioni, OCR e trascrizione del parlato avvengono sul PC. Il software è gratuito, senza abbonamenti, acquisti in-app o costi a consumo. L'app non invia file o percorsi a un server dello sviluppatore e non contiene servizi di telemetria, pubblicità o registrazione di account propri. Gli originali non vengono modificati dall'app.
+Convert Here legge i file che scegli tramite Esplora file, selettore o trascinamento e crea i risultati nella destinazione configurata. Conversioni, OCR con Tesseract e trascrizione del parlato avvengono sul PC e sono gratuiti. L’OCR con AI facoltativo nell’editor PDF usa un servizio esterno che può comportare costi. L'app non invia file o percorsi a un server dello sviluppatore e non contiene servizi di telemetria, pubblicità o registrazione di account propri. Gli originali non vengono modificati dall'app.
 
 Se usi FFmpeg, Poppler, LibreOffice, Tesseract, libheif o Whisper, gli eseguibili locali ricevono i percorsi e le opzioni necessari all'elaborazione. Sono programmi separati, scaricati su richiesta, installati o selezionati dall'utente. Possono avere proprie impostazioni e informative; Convert Here non controlla tutte le loro funzioni. Non è prevista una trasmissione allo sviluppatore dell'app.
 
 Le conversioni Excel/CSV e HTML in PDF usano LibreOffice con un profilo temporaneo separato. Le macro e l'aggiornamento dei collegamenti Office vengono disabilitati. Un documento HTML puo comunque contenere riferimenti a immagini, CSS o altre risorse locali o remote: il motore puo leggerle durante l'apertura, contattando i rispettivi server per quelle remote. Il separatore CSV scelto viene applicato localmente in ingresso e uscita. La lettura e la creazione di HEIC/HEIF e AVIF usano gli eseguibili locali libheif con le relative DLL e i plugin.
 
-L'OCR di immagini in TXT e l'OCR facoltativo di PDF in TXT, Word DOCX e HTML usano Tesseract sul PC con i modelli delle lingue installati; per i PDF, Poppler crea immagini temporanee delle pagine alla risoluzione DPI scelta. Non vengono inviate immagini o parole riconosciute a un servizio di riconoscimento remoto. Senza OCR, le destinazioni testuali dei PDF usano il testo incorporato estratto da Poppler. DOCX e HTML vengono ricostruiti come file locali senza risorse collegate.
+L'OCR di immagini in TXT e l'OCR facoltativo di PDF in TXT, Word DOCX e HTML usano Tesseract sul PC con i modelli delle lingue installati; per i PDF, Poppler crea immagini temporanee delle pagine alla risoluzione DPI scelta. Queste conversioni non inviano immagini o parole riconosciute a servizi remoti. Senza OCR, le destinazioni testuali dei PDF usano il testo incorporato estratto da Poppler. DOCX e HTML vengono ricostruiti come file locali senza risorse collegate.
 
 La trascrizione audio/video → TXT usa FFmpeg/ffprobe e Whisper CPU con il modello Tiny multilingue, tutti locali. Il modello è un download opzionale e non viene inviato il parlato a servizi cloud. L'intervallo selezionato viene suddiviso in blocchi di massimo dieci minuti: WAV mono 16 kHz e TXT intermedi vengono scritti in una cartella temporanea nascosta della destinazione e rimossi normalmente a completamento o annullamento. Possono contenere il parlato e il testo del segmento; un arresto improvviso può lasciare residui. Il TXT finale resta nella destinazione scelta.
 
@@ -33,6 +33,14 @@ Compressione, divisione e unione dei PDF avvengono nell'app sul PC, senza un ser
 
 **PDF (Bulk)** mantiene un lavoro separato per sorgente nella coda rapida. **PDF (Merge)** e invece una sessione interattiva: l'app copia i PDF e converte le immagini e i documenti compatibili in PDF temporanei, in una cartella temporanea dell'utente nascosta in Esplora file. Questi file possono contenere il contenuto completo delle sorgenti. L'ordine delle singole pagine resta nella sessione e non viene registrato nei lavori `job.json` della coda rapida; soltanto il PDF finale viene salvato nella destinazione scelta. I temporanei possono restare disponibili mentre l'editor e aperto, anche dopo un salvataggio; l'app tenta di rimuoverli all'annullamento o alla chiusura della sessione. Un arresto improvviso puo lasciare residui. LibreOffice e libheif ricevono gli input necessari quando richiesti dal formato; il comportamento delle risorse HTML collegate resta quello descritto sopra.
 
+
+### OCR con AI nell’editor PDF per Windows
+
+Tesseract è la scelta predefinita. In **Impostazioni → OCR con AI** puoi salvare, sostituire o rimuovere la tua chiave API OpenAI. L’app la conserva in Gestione credenziali di Windows, separatamente da preferenze e profili. Salvare la chiave non avvia una scansione.
+
+In **Modifica testo → Scansiona con AI…**, l’app richiede una conferma per ogni pagina. Quando scegli **Invia pagina a OpenAI**, l’app invia via HTTPS un’immagine della pagina selezionata. Se hai ritagliato la pagina o aggiunto elementi nell’editor, l’app blocca l’invio. Per includere le modifiche, salva una copia, riaprila e controlla quali dati sono visibili prima di confermare. Il PDF e le altre pagine restano sul PC. La richiesta usa la chiave per autenticarsi e include le istruzioni per il riconoscimento. OpenAI riceve anche l’indirizzo IP e i normali dati della connessione. Controlla il testo e la posizione delle righe prima di applicare le correzioni.
+
+L’app usa GPT-4.1 mini tramite la Responses API con `store=false`. OpenAI può comunque conservare dati per prevenire abusi secondo le [regole sui dati dell’API](https://developers.openai.com/api/docs/guides/your-data). Al tuo account OpenAI possono essere addebitati i costi delle richieste. Annullare dopo l’invio non ritira i dati già trasmessi.
 
 ### Informazioni conservate sul dispositivo
 
@@ -64,7 +72,7 @@ La sezione **Motori** delle **Impostazioni** contiene collegamenti ai siti di FF
 
 Puoi richiedere esplicitamente il download di FFmpeg e Poppler nelle Impostazioni, anche nell'edizione Store. La versione 0.8.0 aggiunge Tesseract con modelli italiano/inglese, libheif e Whisper con Tiny multilingue. La conferma mostra origine, versione, dimensioni, licenze e destinazione. Il download usa HTTPS verso Gyan/Poppler per Windows su GitHub, MSYS2 e i relativi mirror, GitHub per licenze e modelli OCR, Hugging Face per Tiny e i rispettivi CDN. I destinatari ricevono l'indirizzo IP e i normali dati della richiesta HTTP, fra cui User-Agent e versione dell'app; **non vengono caricati i file scelti per la conversione, immagini, audio o trascrizioni**. I distributori applicano le proprie regole ai dati delle richieste. I motori e il modello non sono inclusi nel pacchetto dell'app né scaricati senza richiesta.
 
-Gli archivi e i singoli asset sono verificati con SHA-256 prima dell'estrazione o pubblicazione nella cartella utente `%LOCALAPPDATA%\ConvertHere\tools`, mantenendo licenze e documentazione upstream. Il download non esegue i programmi scaricati. I motori e il modello restano disponibili per gli avvii successivi; i temporanei di download ed estrazione vengono rimossi normalmente dopo completamento, annullamento o errore, ma un arresto improvviso può lasciare residui. I percorsi possono essere reindirizzati da Windows nelle installazioni MSIX. Conversioni, OCR e trascrizione continuano a essere locali. Il download non è un aggiornamento automatico dell'app: installazione e aggiornamenti Store sono gestiti da Microsoft. Gli eventuali script della distribuzione EXE separata contattano i distributori soltanto quando avviati.
+Gli archivi e i singoli asset sono verificati con SHA-256 prima dell'estrazione o pubblicazione nella cartella utente `%LOCALAPPDATA%\ConvertHere\tools`, mantenendo licenze e documentazione upstream. Il download non esegue i programmi scaricati. I motori e il modello restano disponibili per gli avvii successivi; i temporanei di download ed estrazione vengono rimossi normalmente dopo completamento, annullamento o errore, ma un arresto improvviso può lasciare residui. I percorsi possono essere reindirizzati da Windows nelle installazioni MSIX. I motori scaricati elaborano i contenuti sul PC. Il download non è un aggiornamento automatico dell'app: installazione e aggiornamenti Store sono gestiti da Microsoft. Gli eventuali script della distribuzione EXE separata contattano i distributori soltanto quando avviati.
 
 Anche cartelle di rete, sincronizzazione cloud, antivirus e funzioni diagnostiche di Windows dipendono dalle impostazioni del dispositivo e dagli strumenti esterni; questa informativa descrive il codice di Convert Here.
 
@@ -76,13 +84,13 @@ Puoi scegliere file e destinazioni, configurare i motori e annullare i lavori. N
 
 ### Files and local processing
 
-Convert Here reads files you select through File Explorer, a file picker or drag and drop, then writes results to your configured destination. Conversion, OCR and speech transcription take place on your PC. The software is free, with no subscriptions, in-app purchases or usage-based charges. The app does not send files or paths to a server operated by the developer and contains no telemetry service, advertising or its own account-registration system. The app does not modify source files.
+Convert Here reads files you select through File Explorer, a file picker or drag and drop, then writes results to your configured destination. Conversions, Tesseract OCR and speech transcription run on your PC for free. Optional AI OCR in the PDF editor uses an external service that may incur charges. The app does not send files or paths to a server operated by the developer and contains no telemetry service, advertising or its own account-registration system. The app does not modify source files.
 
 Optional local FFmpeg, Poppler, LibreOffice, Tesseract, libheif and Whisper executables receive the paths and options needed for processing. They are separate programs downloaded on request, installed or selected by the user and may have their own settings and privacy statements. Convert Here does not control all their behavior. No transfer to the app developer is part of this workflow.
 
 Excel/CSV and HTML-to-PDF conversion use LibreOffice with a separate temporary profile. Macros and Office link updates are disabled. HTML documents may still reference local or remote images, CSS or other resources; the engine may read these during import, contacting the respective servers for remote resources. The selected CSV delimiter is applied locally to imports and exports. Reading and creating HEIC/HEIF and AVIF files uses local libheif executables with their DLLs and plugins.
 
-Image-to-TXT OCR and optional PDF-to-TXT, Word DOCX or HTML OCR use Tesseract on your PC with installed language models. For PDFs, Poppler creates temporary page images at the selected DPI. No images or recognized words are sent to a remote recognition service. Without OCR, PDF text outputs use embedded text extracted by Poppler. DOCX and HTML outputs are reconstructed as local files without linked resources.
+Image-to-TXT OCR and optional PDF-to-TXT, Word DOCX or HTML OCR use Tesseract on your PC with installed language models. For PDFs, Poppler creates temporary page images at the selected DPI. These conversions do not send images or recognized words to remote services. Without OCR, PDF text outputs use embedded text extracted by Poppler. DOCX and HTML outputs are reconstructed as local files without linked resources.
 
 Audio/video → TXT transcription uses local FFmpeg/ffprobe and Whisper CPU with the Tiny multilingual model. The model is an optional download; speech is not sent to cloud services. The selected interval is divided into chunks of at most ten minutes: intermediate mono 16 kHz WAV and TXT files are written into a hidden temporary folder in the destination and normally removed on completion or cancellation. They can contain the segment's speech and text; an abrupt shutdown can leave residual files. Final TXT stays in the selected destination.
 
@@ -92,6 +100,14 @@ PDF compression, splitting and merging run in the app on your PC without a remot
 
 **PDF (Bulk)** retains a separate quick-queue job for each source. **PDF (Merge)** is an interactive session: the app copies PDFs and converts compatible images and documents to temporary PDFs in a user temporary folder hidden in File Explorer. These files may contain the sources' full content. Individual page order stays within the session and is not recorded in quick-queue `job.json` records; only the final PDF is saved to the selected destination. Temporary files may remain available while the editor is open, including after a save; the app attempts to remove them when cancelling or closing the session. An unexpected shutdown may leave residual files. LibreOffice and libheif receive the required inputs when needed for a format; linked HTML resources retain the behavior described above.
 
+
+### AI OCR in the Windows PDF editor
+
+Tesseract is the default. In **Settings → AI OCR**, you can save, replace or remove your OpenAI API key. The app keeps the key in Windows Credential Manager, separate from preferences and profiles. Saving the key does not start a scan.
+
+Under **Edit text → Scan with AI…**, the app asks for confirmation for each page. When you select **Send page to OpenAI**, it sends an image of that page to OpenAI over HTTPS. Cropping the page or adding elements in the editor blocks that page’s upload. To include your changes, save a copy, reopen it and check which information is visible before confirming. The PDF and other pages stay on your PC. The request uses your key for authentication and includes recognition instructions. OpenAI also receives your IP address and standard connection data. Review the returned text and line positions before applying corrections.
+
+The app uses GPT-4.1 mini through the Responses API with `store=false`. OpenAI may still retain data for abuse monitoring under its [API data policies](https://developers.openai.com/api/docs/guides/your-data). Requests may incur charges on your OpenAI account. Canceling after submission cannot recall data already sent.
 
 ### Information stored on your device
 
@@ -123,7 +139,7 @@ The **Conversion engines** section of **Settings** links to the FFmpeg, Poppler,
 
 You can explicitly request FFmpeg and Poppler downloads in Settings, including in the Store edition. Version 0.8.0 adds Tesseract with Italian/English models, libheif and Whisper with Tiny multilingual. Confirmation shows the source, version, size, licenses and destination. Downloads use HTTPS to Gyan/Poppler for Windows on GitHub, MSYS2 and its mirrors, GitHub for licenses and OCR models, Hugging Face for Tiny and their CDNs. Recipients receive your IP address and normal HTTP request data, including the User-Agent and app version; **selected conversion files, images, audio and transcripts are not uploaded**. Download providers apply their own policies to request data. Engines and the model are neither included in the app package nor downloaded without a request.
 
-Archives and individual assets are verified using SHA-256 before extraction or publication into the user's `%LOCALAPPDATA%\ConvertHere\tools` folder, retaining upstream licenses and documentation. Downloading does not execute the programs. Engines and the model remain available for later use. Download and extraction temporary files are normally removed after completion, cancellation or error; an unexpected shutdown may leave residual files. Windows may redirect paths in MSIX installations. Conversion, OCR and transcription remain local. Engine downloads are not automatic application updates: Microsoft manages Store installation and app updates. Separate EXE-distribution scripts contact the providers only when run.
+Archives and individual assets are verified using SHA-256 before extraction or publication into the user's `%LOCALAPPDATA%\ConvertHere\tools` folder, retaining upstream licenses and documentation. Downloading does not execute the programs. Engines and the model remain available for later use. Download and extraction temporary files are normally removed after completion, cancellation or error; an unexpected shutdown may leave residual files. Windows may redirect paths in MSIX installations. Downloaded engines process content on your PC. Engine downloads are not automatic application updates: Microsoft manages Store installation and app updates. Separate EXE-distribution scripts contact the providers only when run.
 
 Network folders, cloud synchronization, antivirus and Windows diagnostics depend on your device settings and external tools; this statement describes Convert Here's application code.
 

@@ -1,6 +1,12 @@
 # Microsoft Store: stato della submission
 
+## Convert Here 0.9.3 / Store 1.0.12.0
+
+Aggiornamento x64 per correggere il caricamento dei modelli italiano e inglese di Tesseract e aggiungere l’OCR facoltativo con OpenAI nell’editor PDF. [Novità in italiano](release-notes-0.9.3.md) · [English release notes](release-notes-0.9.3.en.md) · [Privacy](privacy.md).
+
 ## Convert Here 0.9.2 / Store 1.0.11.0
+
+La versione 1.0.11.0 è stata verificata come installata dal Microsoft Store il 7 dicembre 2026.
 
 Il nuovo pacchetto x64 aggiunge l’icona di avanzamento e annullamento nell’area di notifica e corregge l’avvio di Poppler nelle installazioni Store già configurate. [Novità in italiano](release-notes-0.9.2.md) · [English release notes](release-notes-0.9.2.en.md).
 

@@ -276,7 +276,10 @@ pub(crate) fn tesseract_command(
     let mut command = Command::new(engine.0);
     command.arg(input).arg(output_base);
     if let Some(tessdata) = engine.1 {
-        command.arg("--tessdata-dir").arg(tessdata);
+        // Tesseract appends '/' if the directory has no trailing separator.
+        // Windows verbatim paths (\\?\...) from MSIX do not accept that slash.
+        // Supply the native separator without stripping the physical path prefix.
+        command.arg("--tessdata-dir").arg(tessdata.join(""));
     }
     command.args([
         "-l",
@@ -339,6 +342,31 @@ fn recognize_image(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn tesseract_receives_a_native_trailing_separator_on_verbatim_paths() {
+        for directory in [
+            r"\\?\C:\LocalCache\Convert Here\bin\tessdata",
+            r"\\?\UNC\server\share\bin\tessdata",
+        ] {
+            let data = Path::new(directory);
+            let exe = data.with_file_name("tesseract.exe");
+            let command = tesseract_command(
+                Path::new("page.png"),
+                Path::new("recognized"),
+                (&exe, Some(data)),
+                "ita+eng",
+                3,
+                300,
+            );
+            assert_eq!(command.get_program(), exe.as_os_str());
+            let args = command.get_args().collect::<Vec<_>>();
+            assert_eq!(args[2], "--tessdata-dir");
+            // Compare raw arguments. Path equality ignores trailing separators.
+            assert_eq!(args[3], std::ffi::OsStr::new(&format!("{directory}\\")));
+        }
+    }
 
     #[test]
     fn language_codes_reject_options_paths_empty_components_and_excessive_lists() {

@@ -386,6 +386,8 @@ enum MainView {
 }
 
 pub struct ConverterApp {
+    #[cfg(windows)]
+    ai_settings: settings_ui::AiSettings,
     pdf_editor: Option<crate::pdf_editor::PdfEditor>,
     pdf_merge: Option<crate::pdf_merge_app::PdfMergeApp>,
     image_editor: Option<ImageEditor>,
@@ -487,6 +489,8 @@ impl ConverterApp {
             Err(error) => (None, Some(format!("{error:#}"))),
         };
         let mut app = Self {
+            #[cfg(windows)]
+            ai_settings: Default::default(),
             pdf_editor: None,
             pdf_merge: None,
             image_editor: None,
@@ -3057,6 +3061,11 @@ impl ConverterApp {
                     }
                 }
                 self.runtime_install_progress(ui);
+                #[cfg(windows)]
+                {
+                    ui.add_space(16.0);
+                    self.ai_settings.show(ui);
+                }
                 ui.add_space(16.0);
                 ui.columns(2, |columns| {
                     theme::show_card(&mut columns[0], |ui| {
@@ -3245,6 +3254,10 @@ impl eframe::App for ConverterApp {
                     .inner_margin(egui::Margin::symmetric(20, 12)),
             )
             .show(ctx, |ui| self.header(ui));
+        #[cfg(windows)]
+        if self.view != MainView::Settings {
+            self.ai_settings = Default::default();
+        }
         if self.view == MainView::Settings {
             self.tools_window(ctx);
         } else if self.view == MainView::Profiles {

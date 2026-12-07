@@ -1,3 +1,5 @@
+#[cfg(windows)]
+pub mod ai_ocr;
 pub(crate) mod classic_menu_language;
 pub mod conversion_profiles;
 pub mod conversion_tray;

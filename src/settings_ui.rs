@@ -421,3 +421,117 @@ pub(crate) fn tool_button(
     .on_hover_text(tooltip)
     .on_disabled_hover_text(tooltip)
 }
+
+/// Ephemeral input only. This is deliberately not part of SavedState.
+#[cfg(windows)]
+#[derive(Default)]
+pub(crate) struct AiSettings {
+    draft: String,
+    configured: Option<bool>,
+    error: Option<String>,
+    removing: bool,
+}
+
+#[cfg(windows)]
+impl AiSettings {
+    pub fn configured(&mut self) -> bool {
+        if self.configured.is_none() {
+            self.update(the_converter::ai_ocr::has_key());
+        }
+        self.configured == Some(true)
+    }
+
+    fn update(&mut self, result: anyhow::Result<bool>) {
+        match result {
+            Ok(saved) => {
+                self.configured = Some(saved);
+                self.draft = String::new();
+                self.error = None;
+                self.removing = false;
+            }
+            Err(error) => {
+                self.configured.get_or_insert(false);
+                self.error = Some(error.to_string());
+            }
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui) {
+        use the_converter::ai_ocr;
+        let saved = self.configured();
+        theme::setting_card(ui, tr("OCR con AI", "AI OCR"), |ui| {
+            ui.label(tr(
+                "OpenAI · GPT-4.1 mini per le scansioni PDF. Tesseract resta il metodo locale. L’invio di ogni pagina richiede conferma e può comportare costi API.",
+                "OpenAI · GPT-4.1 mini for scanned PDFs. Tesseract remains the local option. Each page requires confirmation and may incur API charges.",
+            ));
+            ui.weak(if saved {
+                tr(
+                    "Chiave API salvata in Gestione credenziali di Windows.",
+                    "API key saved in Windows Credential Manager.",
+                )
+            } else {
+                tr(
+                    "La chiave API verrà salvata in Gestione credenziali di Windows.",
+                    "Your API key will be saved in Windows Credential Manager.",
+                )
+            });
+            if self.removing {
+                ui.label(tr(
+                    "Rimuovere la chiave da questo PC?",
+                    "Remove the key from this PC?",
+                ));
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(tr("Annulla", "Cancel")).clicked() {
+                        self.removing = false;
+                    }
+                    if ui
+                        .button(tr("Conferma rimozione", "Confirm removal"))
+                        .clicked()
+                    {
+                        self.update(ai_ocr::delete_key().map(|_| false));
+                    }
+                });
+            } else {
+                let mut input = egui::TextEdit::singleline(&mut self.draft)
+                    .password(true)
+                    .char_limit(2049)
+                    .hint_text(if saved {
+                        tr("Nuova chiave API OpenAI", "New OpenAI API key")
+                    } else {
+                        tr("Chiave API OpenAI", "OpenAI API key")
+                    })
+                    .desired_width(ui.available_width().min(520.))
+                    .min_size(egui::vec2(0., 32.))
+                    .vertical_align(egui::Align::Center)
+                    .margin(egui::Margin::symmetric(10, 2))
+                    .show(ui);
+                input.state.clear_undoer();
+                if input.response.changed() {
+                    self.error = None;
+                }
+                ui.horizontal_wrapped(|ui| {
+                    let label = if saved {
+                        tr("Sostituisci chiave", "Replace key")
+                    } else {
+                        tr("Salva chiave", "Save key")
+                    };
+                    if ui
+                        .add_enabled(
+                            !self.draft.trim().is_empty(),
+                            theme::primary_save(ui.ctx(), label),
+                        )
+                        .clicked()
+                    {
+                        self.update(ai_ocr::save_key(&self.draft).map(|_| true));
+                    }
+                    if saved && ui.button(tr("Rimuovi chiave", "Remove key")).clicked() {
+                        self.removing = true;
+                    }
+                });
+            }
+            if let Some(error) = &self.error {
+                ui.colored_label(theme::palette(ui.ctx()).error, error);
+            }
+        });
+    }
+}

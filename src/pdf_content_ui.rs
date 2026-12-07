@@ -23,6 +23,7 @@ pub(super) struct Panel {
     pub ocr: Option<Vec<Line>>,
     pub(super) language: &'static str,
     scan_requested: bool,
+    pub(super) ai_result: bool,
     values: Vec<String>,
     search: String,
     replacement: String,
@@ -43,6 +44,8 @@ pub(super) enum Request {
         tesseract: bool,
     },
     Scan(String),
+    #[cfg(windows)]
+    AskAi,
     Apply(BTreeMap<usize, String>),
     Cancel,
 }
@@ -61,6 +64,7 @@ impl Panel {
             ocr: None,
             language: "ita+eng",
             scan_requested: false,
+            ai_result: false,
             values,
             search: String::new(),
             replacement: String::new(),
@@ -200,7 +204,7 @@ impl Panel {
             ("ita", tr("Italiano", "Italian")),
             ("eng", tr("Inglese", "English")),
         ];
-        ui.label(tr("Lingua del testo", "Text language"));
+        ui.label(tr("Lingua per Tesseract", "Tesseract language"));
         egui::ComboBox::from_id_salt("pdf-ocr-language")
             .selected_text(
                 languages
@@ -237,7 +241,10 @@ impl Panel {
                 FluentIcon::Download,
                 tr("Installa Tesseract OCR", "Install Tesseract OCR"),
             ),
-            (false, false) => (FluentIcon::Document, tr("Scansiona pagina", "Scan page")),
+            (false, false) => (
+                FluentIcon::Document,
+                tr("Scansiona in locale", "Scan locally"),
+            ),
         };
         if poppler || tesseract {
             ui.weak(tr(
@@ -271,12 +278,33 @@ impl Panel {
                 };
             }
         }
+        #[cfg(windows)]
+        if !poppler {
+            ui.separator();
+            ui.weak(tr(
+                "In alternativa, puoi inviare questa pagina a OpenAI con la tua chiave API.",
+                "You can also send this page to OpenAI with your API key.",
+            ));
+            if ui
+                .add_sized(
+                    [ui.available_width(), 32.],
+                    egui::Button::new(tr("Scansiona con AI…", "Scan with AI…")),
+                )
+                .clicked()
+            {
+                self.scan_requested = false;
+                self.error = None;
+                *request = Request::AskAi;
+            }
+        }
     }
 
     fn search_controls(&mut self, ui: &mut egui::Ui) {
         let form = self.is_form();
         let title = if form {
             tr("Campi del modulo", "Form fields")
+        } else if self.ai_result {
+            tr("Testo riconosciuto con AI", "AI-recognized text")
         } else if self.ocr.is_some() {
             tr("Testo riconosciuto", "Recognized text")
         } else {
@@ -289,6 +317,12 @@ impl Panel {
                     "Choose a field on the page or in the list. An asterisk marks required fields.",
                 ));
             } else if self.ocr.is_some() {
+                if self.ai_result {
+                    ui.label(tr(
+                        "L’AI può sbagliare. Verifica il testo e i riquadri prima di applicare le modifiche.",
+                        "AI can make mistakes. Check the text and boxes before applying edits.",
+                    ));
+                }
                 ui.weak(tr(
                     "Seleziona una riga nella pagina. Solo le righe corrette avranno uno sfondo bianco. L’originale resta nel PDF sotto la correzione.",
                     "Select a line on the page. Only corrected lines get a white background. The original remains in the PDF underneath.",

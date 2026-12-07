@@ -4,13 +4,13 @@
 
 **Converti audio, video, immagini e documenti direttamente dal tuo PC Windows.**
 
-Sviluppato da **[Salvatore Corsi](https://github.com/salvatorecorsi)**, Convert Here è un programma gratuito e open source scritto in Rust. Puoi usarlo dalla sua finestra, dal menu di Esplora file o dalla riga di comando. Le conversioni e l'OCR avvengono sul computer, senza caricare i tuoi file su un servizio online. Nessun account, abbonamento, acquisto in-app o costo a consumo. Nessun pagamento richiesto per continuare a usarlo.
+Sviluppato da **[Salvatore Corsi](https://github.com/salvatorecorsi)**, Convert Here è un programma gratuito e open source scritto in Rust. Puoi usarlo dalla sua finestra, dal menu di Esplora file o dalla riga di comando. Le conversioni e l’OCR con Tesseract avvengono sul PC gratuitamente e senza account. Nell’editor PDF per Windows puoi anche scegliere un’opzione AI che usa la tua chiave API OpenAI e può comportare costi.
 
-[Scarica per Windows](https://github.com/salvatorecorsi/convert-here/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9NPKPPCBNBM8) · [Novità della 0.8.1](docs/release-notes-0.8.1.md) · [Segnala un problema](https://github.com/salvatorecorsi/convert-here/issues)
+[Scarica per Windows](https://github.com/salvatorecorsi/convert-here/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9NPKPPCBNBM8) · [Novità della 0.9.3](docs/release-notes-0.9.3.md) · [Segnala un problema](https://github.com/salvatorecorsi/convert-here/issues)
 
 **Convert Here è bilingue, in italiano e inglese.** Scarica installer o portable e scegli la lingua in **Impostazioni → Lingua**. Vedi [Lingue](#lingue).
 
-**La 0.9.0 è pronta per i test** con editor PDF, OCR locale, anteprima audio e zoom sulla traccia. [Note di versione](docs/release-notes-0.9.0.md) · [Preparazione Store 1.0.10.0](docs/store-submission.md). L’ultima versione pubblicata su GitHub è la [0.8.1](https://github.com/salvatorecorsi/convert-here/releases/tag/v0.8.1).
+**Convert Here 0.9.3** ripristina la scansione locale con Tesseract nelle installazioni Store e aggiunge il riconoscimento facoltativo tramite OpenAI, con conferma per ogni pagina. [Novità](docs/release-notes-0.9.3.md) · [Aggiornamento Store 1.0.12.0](docs/store-submission.md).
 
 **Novità della 0.8.1:** configurazione guidata dei motori al primo avvio e **Seleziona tutti** in fondo a ogni categoria. Scegli i motori, controlla fonti, dimensioni e licenze, poi scaricali uno alla volta. **442 test**, **13 conversioni CLI**, audit dei pacchetti e dei sorgenti e controlli offline passati, insieme ai [Windows checks](https://github.com/salvatorecorsi/convert-here/actions/runs/42825704990). WACK e prova su host Windows 10 reale non sono attestati.
 
@@ -37,6 +37,8 @@ La [galleria 0.8.1](docs/store-assets/0.8.1/README.md) comprende due nuove cattu
 ## Editor e profili
 
 **Novità nel codice di sviluppo** · Apri **Converti in → Impostazioni personalizzate…** su uno o più PDF, oppure **Modifica…** sulla riga di un PDF. Usa **Modifica testo** per correggere il testo esistente o cercare e sostituire parole nella pagina corrente. Per una scansione puoi installare Tesseract direttamente dall’editor e riconoscere le righe sul PC. Con **Ctrl + rotella** regoli lo zoom e con la rotella premuta trascini la pagina. Per compilare un modulo interattivo, aprilo da solo e scegli **Compila modulo**. I campi restano modificabili nella copia. Puoi anche riordinare, ruotare, duplicare, ritagliare, numerare ed estrarre pagine. Scegli **Aggiungi elemento** per inserire testo, evidenziazioni, disegni, immagini e una **firma grafica**. L'anteprima richiede Poppler. **Salva copia…** conserva gli originali. [Guida all'editor PDF](docs/conversions.md#editor-pdf).
+
+**OCR con AI facoltativo per Windows** · Tesseract resta la scelta predefinita. In **Impostazioni → OCR con AI** puoi salvare, sostituire o rimuovere la tua chiave API OpenAI in Gestione credenziali di Windows. Sulla scansione scegli **Modifica testo → Scansiona con AI… → Invia pagina a OpenAI**. Conferma ogni pagina separatamente. OpenAI riceve solo un’immagine della pagina selezionata. Se hai ritagliato la pagina o aggiunto elementi, salva e riapri una copia prima di usare l’AI. L’API può comportare costi. Controlla il testo e la posizione delle righe prima di applicare le correzioni.
 
 Apri **Modifica…** dalla riga di un'immagine per ritagliare, ridimensionare e creare una tela con sfondo, risoluzione e posizione scelti. Esporta PNG, JPEG, WebP o PDF con anteprima e peso effettivo: il salvataggio scrive gli stessi byte preparati, senza sovrascrivere file esistenti. JPEG/WebP hanno qualità regolabile e un peso massimo; **300 kB = 300000 byte**. La riduzione ulteriore delle dimensioni è facoltativa; un limite impossibile impedisce il salvataggio.
 
@@ -133,9 +135,9 @@ Queste operazioni su PDF esistenti e l'unione di immagini native funzionano senz
 
 Per un'immagine scegli **TXT · OCR locale**. Per un PDF scegli **TXT**, **Word DOCX** o **HTML**: normalmente viene estratto il testo incorporato; se il documento è una scansione, abilita **OCR locale**.
 
-L'OCR usa **Tesseract** con i modelli installati; sui PDF richiede anche **Poppler**. La lingua predefinita è **italiano + inglese** (`ita+eng`), ma puoi selezionare altre lingue o inserire i codici dei tuoi modelli. Per le scansioni PDF, 300 DPI è un punto di partenza utile.
+L’OCR delle conversioni usa **Tesseract** con i modelli installati. Per i PDF serve anche **Poppler**. La lingua predefinita è **italiano + inglese** (`ita+eng`), ma puoi selezionare altre lingue o inserire i codici dei tuoi modelli. Per le scansioni PDF, 300 DPI è un punto di partenza utile.
 
-Il testo riconosciuto resta sul PC. Rileggilo per correggere eventuali errori: l'OCR non ricrea l'impaginazione e non aggiunge uno strato ricercabile al PDF originale. Le esportazioni PDF in DOCX/HTML ricostruiscono il testo e la separazione delle pagine, senza immagini, tabelle o formattazione originale.
+Il testo riconosciuto con Tesseract resta sul PC. Rileggilo per correggere eventuali errori: l'OCR non ricrea l'impaginazione e non aggiunge uno strato ricercabile al PDF originale. Le esportazioni PDF in DOCX/HTML ricostruiscono il testo e la separazione delle pagine, senza immagini, tabelle o formattazione originale.
 
 ### Timeline audio/video e trascrizione
 
@@ -184,7 +186,7 @@ L'**OCR supporta le lingue dei modelli Tesseract installati**: italiano e ingles
 
 ## Dati e privacy
 
-Conversioni, OCR e trascrizione vengono eseguiti localmente. Preferenze, coda e resoconti sono file sul dispositivo e possono contenere percorsi ed errori. Non ci sono telemetria, pubblicità o registrazione di un account dell'app. I download opzionali contattano i distributori dei motori e dei modelli, non inviano i contenuti da elaborare.
+Conversioni, OCR con Tesseract e trascrizione vengono eseguiti localmente. Solo l’OCR con AI nell’editor PDF invia a OpenAI la pagina che confermi. Preferenze, coda e resoconti sono file sul dispositivo e possono contenere percorsi ed errori. Non ci sono telemetria, pubblicità o registrazione di un account dell'app. I download opzionali contattano i distributori dei motori e dei modelli, non inviano i contenuti da elaborare.
 
 Il download facoltativo dei motori richiede Internet e contatta i distributori; l'apertura di HTML può caricare immagini o CSS collegati, anche remoti, tramite LibreOffice. L'app conserva gli originali e non invia i file a un server dello sviluppatore. [Informativa privacy](docs/privacy.md).
 

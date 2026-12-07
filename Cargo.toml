@@ -1,6 +1,6 @@
 [package]
 name = "the-converter"
-version = "0.9.2"
+version = "0.9.3"
 license = "GPL-3.0-only"
 edition = "2024"
 description = "Conversioni di audio, video, immagini e PDF, integrate in Windows"
@@ -46,8 +46,9 @@ zip = { version = "6", default-features = false, features = ["deflate-flate2"] }
 zstd = "0.13"
 
 [target.'cfg(windows)'.dependencies]
+base64 = "0.23"
 raw-window-handle = "0.6"
-windows-sys = { version = "0.61", features = ["Win32_Media_Audio", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security", "Win32_Networking_WinHttp", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Media_Audio", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security", "Win32_Security_Credentials", "Win32_Networking_WinHttp", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(not(windows))'.dependencies]
 open = "5"

@@ -4,13 +4,13 @@
 
 **Convert audio, video, images and documents directly on your Windows PC.**
 
-Developed by **[Salvatore Corsi](https://github.com/salvatorecorsi)**, Convert Here is a free, open source program written in Rust. Use its window, the File Explorer context menu or the command line. Conversion and OCR run on your computer without uploading your files to an online service. No account, subscription, in-app purchases or usage-based charges. No payment is required to keep using it.
+Developed by **[Salvatore Corsi](https://github.com/salvatorecorsi)**, Convert Here is a free, open source program written in Rust. Use its window, the File Explorer context menu or the command line. Conversions and Tesseract OCR run on your PC for free without an account. An optional AI feature for the Windows PDF editor uses your own OpenAI API key and may incur charges.
 
-[Download for Windows](https://github.com/salvatorecorsi/convert-here/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9NPKPPCBNBM8) · [What's new in 0.8.1](docs/release-notes-0.8.1.en.md) · [Report a problem](https://github.com/salvatorecorsi/convert-here/issues)
+[Download for Windows](https://github.com/salvatorecorsi/convert-here/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9NPKPPCBNBM8) · [What's new in 0.9.3](docs/release-notes-0.9.3.en.md) · [Report a problem](https://github.com/salvatorecorsi/convert-here/issues)
 
 **Convert Here is bilingual, in Italian and English.** Download the installer or portable package and choose a language in **Settings → Language**. See [Languages](#languages).
 
-**0.9.0 is ready for testing** with PDF editing, local OCR, audio playback and waveform zoom. [Release notes](docs/release-notes-0.9.0.en.md) · [Store 1.0.10.0 preparation](docs/store-submission.md). The latest published GitHub release is [0.8.1](https://github.com/salvatorecorsi/convert-here/releases/tag/v0.8.1).
+**Convert Here 0.9.3** fixes local Tesseract OCR in Store installations and adds optional recognition through OpenAI with confirmation for each page. [Release notes](docs/release-notes-0.9.3.en.md) · [Store update 1.0.12.0](docs/store-submission.md).
 
 **New in 0.8.1:** a first-launch engine setup wizard and **Select all** beneath each output category. Choose engines, review sources, sizes and licenses, then download them one at a time. **442 tests**, **13 CLI conversions**, package/source audits and offline checks passed, as did [Windows checks](https://github.com/salvatorecorsi/convert-here/actions/runs/42825704990). WACK and a physical Windows 10 host test are not attested.
 
@@ -36,7 +36,9 @@ The [0.8.1 gallery](docs/store-assets/0.8.1/README.md) contains two new captures
 
 ## Editor and profiles
 
-**New in development** · Choose **Convert to → Custom settings…** for one or more PDFs, or **Edit…** next to a PDF. Use **Edit text** to correct existing text or find and replace words on the current page. For scans, you can install Tesseract from the editor and recognize lines locally. Use **Ctrl + wheel** to zoom and hold the wheel while dragging to pan. Open an interactive form on its own and choose **Fill form**. The fields stay editable in the saved copy. You can also reorder, rotate, duplicate, crop, number and extract pages. Use **Add element** for text, highlights, drawings, images and a **visual signature**. Page previews require Poppler. **Save copy…** preserves your originals. [PDF editor guide](docs/conversions.en.md#pdf-editor).
+Choose **Convert to → Custom settings…** for one or more PDFs, or **Edit…** next to a PDF. Use **Edit text** to correct existing text or find and replace words on the current page. For scans, you can install Tesseract from the editor and recognize lines locally. Use **Ctrl + wheel** to zoom and hold the wheel while dragging to pan. Open an interactive form on its own and choose **Fill form**. The fields stay editable in the saved copy. You can also reorder, rotate, duplicate, crop, number and extract pages. Use **Add element** for text, highlights, drawings, images and a **visual signature**. Page previews require Poppler. **Save copy…** preserves your originals. [PDF editor guide](docs/conversions.en.md#pdf-editor).
+
+**Optional AI OCR for Windows** · Tesseract remains the default. In **Settings → AI OCR**, you can save, replace or remove your OpenAI API key in Windows Credential Manager. On a scanned page, choose **Edit text → Scan with AI… → Send page to OpenAI**. Confirm each page separately. OpenAI receives an image of the selected page only. If you cropped the page or added elements, save and reopen a copy before using AI. API charges may apply. Check the text and line positions before applying corrections.
 
 Open **Edit…** beside an image to crop, resize and create a canvas with a custom background, resolution and position. Export PNG, JPEG, WebP or PDF with a preview and actual byte size: saving writes the same prepared bytes without overwriting existing files. JPEG/WebP offer adjustable quality and a size limit; **300 kB = 300000 bytes**. Further dimension reduction is optional; an impossible limit prevents saving.
 
@@ -133,9 +135,9 @@ These operations on existing PDFs and merging native images work without externa
 
 For an image, choose **TXT · Local OCR**. For a PDF, choose **TXT**, **Word DOCX** or **HTML**: embedded text is normally extracted; enable **Recognize scanned pages with local OCR** for a scanned document.
 
-OCR uses **Tesseract** with installed language models; PDFs also require **Poppler**. The default recognition language is **Italian + English** (`ita+eng`), but you can select other languages or enter your models' codes. For scanned PDFs, 300 DPI is a useful starting point.
+OCR for conversions uses **Tesseract** with installed language models. PDFs also require **Poppler**. The default recognition language is **Italian + English** (`ita+eng`), but you can select other languages or enter your models' codes. For scanned PDFs, 300 DPI is a useful starting point.
 
-Recognized text stays on your PC. Review it for errors: OCR does not recreate the layout or add a searchable layer to the original PDF. PDF-to-DOCX/HTML exports reconstruct text and page separation without original images, tables or formatting.
+Text recognized with Tesseract stays on your PC. Review it for errors: OCR does not recreate the layout or add a searchable layer to the original PDF. PDF-to-DOCX/HTML exports reconstruct text and page separation without original images, tables or formatting.
 
 ### Audio/video timeline and transcription
 
@@ -184,7 +186,7 @@ The installer and portable packages in [GitHub release 0.8.0](https://github.com
 
 ## Data and privacy
 
-Conversion, OCR and transcription run locally. Preferences, queue records and reports are stored on the device and may contain paths and errors. There is no telemetry, advertising or app account registration. Optional downloads contact engine/model providers without uploading the content to process.
+Conversions, Tesseract OCR and transcription run locally. Only the PDF editor’s AI OCR option sends a page to OpenAI after you confirm. Preferences, queue records and reports are stored on the device and may contain paths and errors. There is no telemetry, advertising or app account registration. Optional downloads contact engine/model providers without uploading the content to process.
 
 Optional engine downloads require Internet access and contact the distributors; opening HTML may load linked images or CSS, including remote resources, through LibreOffice. The app preserves originals and does not send files to a developer server. [Privacy statement (Italian and English)](docs/privacy.md).
 
